@@ -74,11 +74,11 @@ var (
 		"connection_timeout_seconds", "default_ssh_port", "default_ssh_username", "connection_keepalive_seconds", "connection_keepalive_off",
 		"connection_reconnect", "close_on_end", "restore_connect", "share_connections", "startup_local", "startup_shell",
 		"startup_hosts", "startup_disabled", "startup_reuse", "ssh_agent", "ssh_agent_path", "network_proxy",
-		"ssh_browser", "connection_debug_log",
+		"ssh_browser", "connection_debug_log", "monitor_panel_auto_open",
 	}}
 	filesDefaults = settingsDefaults{fields: []string{
 		"sftp_parallel", "sftp_keep_times", "sftp_follow", "sftp_terminal_follow", "sftp_path_input",
-		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_directory_tree",
+		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
 		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
 		"terminal_receive_quiet", "sz_overwrite", "sftp_download_by_host_date",
@@ -185,6 +185,8 @@ func (state *State) restoreSettingsDefaults(category settingsCategory) {
 		state.applyReconnectPolicy()
 	case settingsFiles:
 		state.applySFTPSettings()
+		state.chrome.geometry.valid = false
+		state.leaveHiddenPinnedSFTPTab()
 		state.invalidateSFTPWindows()
 	}
 	state.save()

@@ -121,6 +121,10 @@ type terminal struct {
 	pasteQueue terminalPasteQueue
 
 	told announcement
+	// probeRefusalTold records that the user was told this host was confined
+	// to an interactive session after the server refused its probes, so a
+	// close that follows does not repeat the notice.
+	probeRefusalTold bool
 	// noShellTold records that a keystroke into a tab with no shell has already
 	// been explained, so the status line is not rewritten on every key.
 	noShellTold           bool
@@ -749,6 +753,12 @@ func (state *State) configureTerminal(session *Session) {
 			t.inputLine = true
 			t.captureKnownPrompt()
 			t.prediction.newPrompt()
+			if t.injection.awaitPrompt {
+				// The integrated prompt is complete: release input typed while the
+				// injection settled through the normal path, before any assistant
+				// command that was waiting for this prompt.
+				t.flushInjectionInput()
+			}
 			state.flushPendingExec(t)
 		}
 	})
@@ -1055,6 +1065,23 @@ func (t *terminal) sendInput(p []byte, drain, typing bool) bool {
 }
 
 func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bool) bool {
+	return t.deliverLogicalInput(injectionInput{bytes: p, logical: logical, typing: typing, unknown: unknown}, drain)
+}
+
+// sendEncodedText keeps the bytes of an already encoded shell argument while
+// history, recording and completion see its UTF-8 text.
+func (t *terminal) sendEncodedText(wire, text []byte) bool {
+	if t.transferHoldsInput {
+		return false
+	}
+	return t.deliverLogicalInput(injectionInput{bytes: wire, logical: text, typing: true, encoded: true}, true)
+}
+
+func (t *terminal) deliverLogicalInput(input injectionInput, drain bool) bool {
+	p, logical, typing, unknown := input.bytes, input.logical, input.typing, input.unknown
+	if input.encoded {
+		p = logical
+	}
 	// Any other input takes the terminal back from a line-by-line paste: the
 	// remaining lines would otherwise be interleaved with what the user is
 	// typing. The queue's own writes pass through writing.
@@ -1086,6 +1113,13 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 		t.selection.clear()
 		t.screen.ScrollToBottom()
 	}
+	if t.injection.holding() {
+		// The shell has not received this key yet; queue the whole event so its
+		// recording, prompt state and completion bookkeeping run when the shell
+		// actually gets it, at the prompt it is at then.
+		t.injection.queueLogical(input)
+		return true
+	}
 	if unknown {
 		t.autofill.UnknownInput()
 	} else if len(logical) > 0 {
@@ -1109,7 +1143,12 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 			t.onCommand(command)
 		}
 	}
-	accepted := t.writeShellInput(p)
+	var accepted bool
+	if input.encoded {
+		accepted = t.shell.Write(input.bytes)
+	} else {
+		accepted = t.writeShellInput(p)
+	}
 	if accepted {
 		t.observePredictionInput()
 		t.inputSent = true
@@ -1149,6 +1188,10 @@ func (t *terminal) sendLogicalInput(p, logical []byte, drain, typing, unknown bo
 func (t *terminal) sendAssistant(p []byte) bool {
 	if t.shell == nil || len(p) == 0 {
 		return false
+	}
+	if t.injection.holding() {
+		t.injection.queueAssistant(p)
+		return true
 	}
 	t.selection.clear()
 	t.screen.ScrollToBottom()
@@ -1191,6 +1234,10 @@ func (t *terminal) sendSecret(p []byte) bool {
 	t.pauseInitialization()
 	if t.shell == nil || len(p) == 0 {
 		return false
+	}
+	if t.injection.holding() {
+		t.injection.queueSecret(p)
+		return true
 	}
 	accepted := t.writeShellInput(p)
 	t.inputSent = t.inputSent || accepted
@@ -1427,6 +1474,14 @@ func (state *State) openShell(session *Session) {
 	if t.shell != nil || t.opening != nil || t.ended || session.conn == nil {
 		return
 	}
+	if session.muxCheckOnOpen {
+		session.muxCheckOnOpen = false
+		state.checkMuxOnOpen(session)
+		return
+	}
+	if session.muxChecking {
+		return // its session is being looked for first
+	}
 	size := state.terminalSize(t.screen.Size())
 	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.Backspace.byte()}
 	// Local directory restoration needs reports even with file-panel following
@@ -1580,12 +1635,16 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 		state.startupTextSession = 0
 	}
 	var invalidEnv invalidHostSetEnvError
-	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.containerCommand == "" {
+	if err != nil && !errors.As(err, &invalidEnv) && session.shared && session.redialable() {
 		// A server limits how many shells one connection may carry. Where the
 		// borrowed connection is full, connect separately instead of failing.
 		t.say(sgrWarn, fmt.Sprintf(state.messages.ConnShareRefusedFmt, err))
 		session.avoidShare = true
-		if lender, ok := state.sessionByIDPointer(session.sharedFrom); ok && lender.typedPassword != "" {
+		// Only a split inherits the original pane's password. A separate
+		// tab may have signed in with a PIN and a one-time code.
+		if session.tabShare != nil {
+			state.showActionWarning(session.Title, state.messages.ConnTabSeparate)
+		} else if lender, ok := state.sessionByIDPointer(session.sharedFrom); ok && lender.typedPassword != "" {
 			session.inheritedPasswordName, session.inheritedPassword = lender.typedPasswordName, lender.typedPassword
 		}
 		state.startConnectionMode(session, session.host, false)
@@ -1606,6 +1665,13 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	}
 	if session.isLocal() {
 		state.rememberRecentConnection(session)
+	}
+	if session.muxName != "" {
+		// A tab that created its session reaches it again by attaching, so a
+		// session that is gone is not replaced by an empty one of its name.
+		// Only once it is open: a create refused here, and retried on a
+		// connection of its own, must still create.
+		session.containerCommand = session.muxKind.AttachCommand(session.muxName)
 	}
 	// A new shell is a new byte stream: choose its charset and drop any partial
 	// character a previous shell left in the decoder.
@@ -1662,6 +1728,9 @@ func (state *State) shellOpened(session *Session, shell Shell, err error) {
 	})
 	t.screen.SetCellPixels(state.cellPixelWidth, state.cellPixelHeight)
 	t.armInitialization(state, session)
+	if session.tabShare != nil && !session.shared {
+		state.resumeRestoredTabs(session)
+	}
 	if local, ok := session.conn.(*localConn); ok && local.backgroundShell && (t.preedit.Composing || len(earlyText) > 0) {
 		t.pauseInitialization()
 	}
@@ -1843,6 +1912,7 @@ func (state *State) applyOutput(session *Session, data []byte, wasExec bool) {
 		// An integration handshake may finish while locked. Preserve its
 		// parser state, but never release queued typing into the hidden shell.
 		t.injection.queued = nil
+		t.injection.awaitPrompt = false
 	}
 	if !wasExec && t.injection.phase == injectionSuppressing {
 		rest, applied := state.applyInjection(session, data)
@@ -1957,7 +2027,7 @@ func (state *State) reconnectHint() string {
 // offering Enter there would leave the key doing nothing: it says what the tab
 // can still be used for instead.
 func (state *State) endedHint(session *Session) string {
-	if session.containerCommand == "" {
+	if session.redialable() {
 		return state.reconnectHint()
 	}
 	label := state.shortcuts.chords.Chord(shortcutCloseTab).Label()
@@ -2004,6 +2074,10 @@ func (state *State) shellEnded(session *Session) {
 	}
 	t.shell.Close()
 	t.shell = nil
+	// A program that asked for mouse reports (tmux, a full-screen interface)
+	// never turns them off when the connection drops under it. Nothing reads
+	// them now, so a drag selects the text it left on screen again.
+	t.screen.StopMouseReports()
 	t.stopIdleKeepAlive()
 	state.abortLoginOnDisconnect(session)
 	t.login = loginCommand{}
@@ -2062,8 +2136,21 @@ func (state *State) connectionInUse(session *Session) bool {
 // tab is what keeps its connection alive. The docked file panel does not count:
 // it lives inside the terminal tab and goes whenever that tab does.
 func (state *State) fileWindowInUse(session *Session) bool {
-	w := state.sftpWindows[session.ID]
-	return w != nil && !w.closed
+	w := state.sftpWorkspace
+	if w == nil || w.closed || session == nil {
+		return false
+	}
+	for _, tab := range w.allTabs() {
+		if !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	for _, tab := range w.retired {
+		if tab != nil && !tab.isLocal() && !tab.ownsConnection && tab.sourceSessionID == session.ID {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseKeptConnection closes a connection that outlived its shell once the
@@ -2099,6 +2186,8 @@ func terminalLayoutWithInfoBar(size gfx.Size, cellWidth, cellHeight, barHeight f
 type terminalChrome struct {
 	top        float32
 	bottomRows int
+	// bottom is a strip under the terminal: the container a shell runs in.
+	bottom float32
 }
 
 func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
@@ -2111,7 +2200,7 @@ func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chro
 
 func terminalPaneGeometry(bounds gfx.Rect, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
 	bounds.Y += chrome.top
-	bounds.Height = max(bounds.Height-chrome.top, 0)
+	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom, 0)
 	grid := terminalGeometryForArea(bounds, cellWidth, cellHeight, pad)
 	// A short split gives up its bottom margin before giving up the last
 	// usable rows. The control and the PTY lose exactly the same space.
@@ -2171,6 +2260,9 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	}
 	if state.workspaceCommandNoticeInWorkspace(session) && (inSplit || !finding) {
 		chrome.top += inputNoticeHeight
+	}
+	if session.containerName != "" {
+		chrome.bottom = containerBarHeight
 	}
 	return chrome, true
 }
@@ -2448,7 +2540,7 @@ func (state *State) Resize(size gfx.Size) {
 	state.fitSFTP(size)
 	// Both panels stay open when the window docks them, but a window that grew
 	// too narrow for both must not leave the assistant under the monitor.
-	state.reconcileAIPanelWithMonitor(size)
+	state.reconcileWorkspacePanels(size, 0)
 }
 
 // terminalSession finds the session whose terminal owns a hit.
@@ -2818,7 +2910,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			return handled
 		}
 	}
-	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" && !state.terminalTakesShortcuts(event.Target) {
+	if event.Modifiers == gfx.ModifierControl|gfx.ModifierShift && event.Text == "c" {
 		if event.Release || event.Repeat {
 			return handled
 		}
@@ -3172,6 +3264,13 @@ func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.modal == modalForm || state.modal == modalThemeEditor {
 		// The form's multiline fields are page text areas: the page scrolls them,
 		// and the dialog keeps the wheel from the window behind it.
+		result := state.windowPage().RouteWheel(event)
+		result.Handled = true
+		return result
+	}
+	if state.modal == modalSnippetMoveGroup || state.modal == modalSnippetGroupRename {
+		// The group pickers are page comboboxes: their open lists take the wheel,
+		// and the dialog keeps it from the window behind it.
 		result := state.windowPage().RouteWheel(event)
 		result.Handled = true
 		return result

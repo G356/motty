@@ -16,6 +16,7 @@ type HostGroupMessages struct {
 	InvalidName, Conflict, Missing                string
 	Move, Delete, Parent, TopLevel, Cycle         string
 	Pin, Unpin, MoveUp, MoveDown                  string
+	OpenAll                                       string
 	KeepParentFmt, KeepUngrouped                  string
 }
 
@@ -429,12 +430,14 @@ type Messages struct {
 	SettingsConnectionReconnectForever        string
 	SettingsSSHDebugLog                       string
 	SettingsSSHDebugLogDescription            string
+	SettingsMonitorAutoOpen                   string
 	SettingsCloseOnEnd                        string
 	SettingsCloseOnEndKeep                    string
 	SettingsCloseOnEndClean                   string
 	SettingsCloseOnEndAlways                  string
 	SettingsShare                             string
 	SettingsShareDescription                  string
+	ConnTabSeparate                           string
 	ConnShareRefusedFmt                       string
 	PasswordSave                              string
 	KeyPassphraseSave                         string
@@ -507,6 +510,7 @@ type Messages struct {
 	MenuView                                  string
 	CopyHostAddress                           string
 	CopyAddressAndPort                        string
+	CopyWebAddress                            string
 	CopyConnectionName                        string
 	CopyConnectionInfoWithPassword            string
 	CopyPassword                              string
@@ -629,6 +633,7 @@ type Messages struct {
 	ExportHostsExcel   string
 	ImportMenu         string
 	Connect            string
+	OpenLink           string
 	ColumnName         string
 	HostsEmpty         string
 	HostsEmptySub      string
@@ -662,6 +667,8 @@ type Messages struct {
 	FieldLabelPlaceholder   string
 	FieldAddress            string
 	FieldAddressPlaceholder string
+	FieldWebURL             string
+	FieldWebURLPlaceholder  string
 	FieldUser               string
 	FieldUserPlaceholder    string
 	FieldUserDefaultFmt     string
@@ -744,6 +751,7 @@ type Messages struct {
 	IconArchive                          string
 	IconWrench                           string
 	ErrAddressRequired                   string
+	ErrWebURLInvalid                     string
 	ErrDeviceRequired                    string
 	ErrGroupRequired                     string
 	ErrAddressTaken                      string
@@ -768,6 +776,7 @@ type Messages struct {
 	DeleteHostTitle                      string
 	DeleteHostDescriptionFmt             string
 	DeleteHostRoutesFmt                  string
+	DeleteHostEmptyGroupsFmt             string
 	DeleteHostConfirm                    string
 	HostDeleteBlockedForwardFmt          string
 	HostDeleteBlockedSessionFmt          string
@@ -877,6 +886,7 @@ type Messages struct {
 
 	CloseLockedTabTitle           string
 	TabLockedHint                 string
+	TabSessionIDFmt               string
 	CloseLockedTabDescriptionFmt  string
 	CloseLockedTabsDescriptionFmt string
 	CloseTabsTitleFmt             string
@@ -964,6 +974,9 @@ type Messages struct {
 	// doing nothing. The Fmt form takes the key that closes the tab.
 	SessionCommandEndedHint    string
 	SessionCommandEndedHintFmt string
+	// SessionContainerFmt names the container a container shell tab runs in,
+	// in the strip under its terminal.
+	SessionContainerFmt string
 	// SessionNoShellInput is shown when someone types into a tab whose shell is
 	// gone: the keys go nowhere, so saying so is what keeps the keyboard from
 	// looking broken.
@@ -985,6 +998,9 @@ type Messages struct {
 	// caused: the server permits only an interactive session, so the host was
 	// kept to one and the retry can connect.
 	ConnProbeRefused string
+	// ConnProbesRefused explains a live refusal of the client's optional command
+	// probes: the host stops sending background probes but keeps file transfers.
+	ConnProbesRefused string
 
 	// Host key and password prompts.
 	HostKeyTitle                   string
@@ -1448,6 +1464,7 @@ type Messages struct {
 	SFTPErrDirectoryRequired    string
 	SFTPErrDirectoryExists      string
 	SFTPErrPermissionDenied     string
+	SFTPErrInteractiveOnly      string
 	SFTPErrReadOnlyLocation     string
 	SFTPCreatingDirectoryFmt    string
 	SFTPDirectoryCreatedFmt     string
@@ -1469,6 +1486,10 @@ type Messages struct {
 	SFTPErrMoveInvalid          string
 	SFTPErrMoveSame             string
 	SFTPErrMoveInside           string
+	SFTPErrCopyInside           string
+	SFTPErrCopySymlink          string
+	SFTPErrCopySpecialFile      string
+	SFTPCopyingCountFmt         string
 	SFTPMovingFmt               string
 	SFTPMovedFmt                string
 	SFTPMovingCountFmt          string
@@ -1584,6 +1605,7 @@ type Messages struct {
 	ConnStepShell              string
 	ConnDetailDialing          string
 	ConnDetailDialingViaFmt    string
+	ConnDetailWaitingForTab    string
 	ConnDetailJumpDialingFmt   string
 	ConnDetailJumpKeyFmt       string
 	ConnDetailJumpLoginFmt     string

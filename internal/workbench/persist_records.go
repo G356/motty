@@ -295,6 +295,7 @@ var syncedSettings = map[string]bool{
 	"connection_keepalive_seconds": true,
 	"connection_keepalive_off":     true,
 	"connection_reconnect":         true,
+	"monitor_panel_auto_open":      true,
 	"close_on_end":                 true,
 	"terminal_clipboard":           true,
 	"terminal_cursor_steady":       true,
@@ -341,6 +342,8 @@ var syncedSettings = map[string]bool{
 	// The host list's hidden columns are chosen like the file browser's
 	// (sftp_columns) and the host tags it hides (hidden_host_tags).
 	"hidden_host_fields":          true,
+	"host_column_widths":          true,
+	"host_column_fits":            true,
 	"terminal_password_hint":      true,
 	"terminal_close_confirm":      true,
 	"close_window_confirm":        true,
@@ -358,6 +361,7 @@ var syncedSettings = map[string]bool{
 	"sftp_default_sort":           true,
 	"sftp_window_order":           true,
 	"sftp_open_mode":              true,
+	"sftp_pinned_tab":             true,
 	"sftp_directory_tree":         true,
 	"sftp_rename_on_click":        true,
 	"sftp_hidden_off":             true,
@@ -516,7 +520,12 @@ type configBase struct {
 	payloads map[configstore.Key][]byte
 	ords     map[configstore.Key]int64
 	maxOrd   int64
-	local    []byte
+	// opaque holds the payloads of records the store has that this build cannot
+	// read. They stay out of the state and are never deleted, but a save that
+	// writes a record with the same key must replace the stored one under its
+	// current payload rather than expect the key to be empty.
+	opaque map[configstore.Key][]byte
+	local  []byte
 	// hostRecords is what the last save wrote for each host. The host list is
 	// the one large list in the state, and a save that edits a single host must
 	// not re-encode every other host; see appendHostEntries.
@@ -552,7 +561,7 @@ type hostRecord struct {
 }
 
 func newConfigBase() *configBase {
-	return &configBase{payloads: map[configstore.Key][]byte{}, ords: map[configstore.Key]int64{}}
+	return &configBase{payloads: map[configstore.Key][]byte{}, ords: map[configstore.Key]int64{}, opaque: map[configstore.Key][]byte{}}
 }
 
 // configDefaults are the data of the records a state with nothing in it would
@@ -953,22 +962,26 @@ func joinState(entries []configstore.Entry, local []byte) (savedState, *configBa
 	}
 	lists := map[string][]item{}
 	for _, entry := range entries {
+		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		var payload recordPayload
 		if json.Unmarshal(entry.Payload, &payload) != nil || len(payload.Data) == 0 {
-			continue // a record this build cannot read is left out, not fatal
+			// A record this build cannot read is left out, not fatal.
+			base.opaque[key] = entry.Payload
+			continue
 		}
 		if known, ok := recordParses(entry.Kind, entry.ID, payload.Data); !known || !ok {
 			// One this build does not know or cannot read stays in the store as
 			// it is: not part of the state, so never taken for deleted.
+			base.opaque[key] = entry.Payload
 			continue
 		}
 		if entry.Kind == kindWorkspaceTemplate {
 			var template WorkspaceTemplate
 			if json.Unmarshal(payload.Data, &template) != nil || template.Validate() != nil || template.ID != entry.ID {
+				base.opaque[key] = entry.Payload
 				continue
 			}
 		}
-		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		base.payloads[key] = entry.Payload
 		base.ords[key] = payload.Ord
 		base.maxOrd = max(base.maxOrd, payload.Ord)
@@ -1159,6 +1172,15 @@ func (base *configBase) acceptLocal(entries []configstore.Entry, local localWrit
 			ords[key] = payload.Ord
 		}
 	}
+	if len(base.opaque) > 0 {
+		next := make(map[configstore.Key][]byte, len(base.opaque))
+		for key, payload := range base.opaque {
+			if _, written := payloads[key]; !written {
+				next[key] = payload
+			}
+		}
+		base.opaque = next
+	}
 	base.payloads, base.ords = payloads, ords
 	base.local = local.state
 	if local.windowName != "" {
@@ -1340,6 +1362,11 @@ func writeEntries(store *configstore.Store, base *configBase, entries []configst
 		key := configstore.Key{Kind: entry.Kind, ID: entry.ID}
 		previous, held := base.payloads[key]
 		if !held {
+			if opaque, occupied := base.opaque[key]; occupied {
+				change.Put = append(change.Put, entry)
+				change.Expected[key] = opaque
+				continue
+			}
 			change.Put = append(change.Put, entry)
 			change.Expected[key] = nil
 			continue

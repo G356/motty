@@ -236,9 +236,12 @@ type aiSettingsUI struct {
 	modelSearchField, modelField, stepsField, mcpPortField ui.Field
 	// stepsEditing says the step field is being typed into; the stored setting
 	// changes when the edit is committed.
-	stepsEditing    bool
-	mcpPortEditing  bool
-	targetLimitEdit numberStepperEdit
+	stepsEditing        bool
+	mcpPortEditing      bool
+	defaultModelChoice  string
+	defaultModelKeys    []string
+	defaultModelOptions []aiDefaultModelChoice
+	targetLimitEdit     numberStepperEdit
 
 	probeResults    map[string]map[string]probe.Result
 	probeCancel     context.CancelFunc
@@ -633,6 +636,10 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 		state.aiPut("ai.mcp.enabled", onOff(!state.ai.settings.mcpEnabled))
 	case id == hitAISetMCPPort:
 		state.aiBeginMCPPortEdit()
+	case id == hitAISetMCPTransferChoose:
+		state.chooseDesktopMCPTransferRoot()
+	case id == hitAISetMCPTransferClear:
+		state.aiPut(desktopTransferRootSetting, "")
 	case state.aiAgentClick(id):
 	case id == hitAISetMCPCopy:
 		state.aiCopyClientConfig()
@@ -1604,6 +1611,22 @@ func (state *State) aiToggleModel(row int) {
 		err = db.SetModelEnabled(provider.ID, model.Name, !model.Enabled)
 	}
 	if err != nil {
+		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
+		return
+	}
+	state.aiWrote()
+}
+
+func (state *State) aiSetGlobalDefaultModel(providerID, modelName string) {
+	if !state.aiModelAvailable(providerID, modelName) {
+		return
+	}
+	db, err := state.aiStore()
+	if err == nil {
+		err = db.SetDefaultModel(providerID, modelName)
+	}
+	if err != nil {
+		provider, _ := state.aiProviderByID(providerID)
 		state.ai.cfg.notice = state.aiScrub(err.Error(), provider.APIKey)
 		return
 	}

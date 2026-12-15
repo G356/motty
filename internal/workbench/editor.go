@@ -121,6 +121,7 @@ type hostEditor struct {
 	forwardX11 bool
 	// agentForward is the host's "Forward ssh-agent" switch.
 	agentForward bool
+	shareTabs    bool
 	// interactiveOnly is the host's "Interactive session only" switch: it keeps
 	// the connection to the pty and shell a gateway permits.
 	interactiveOnly bool
@@ -181,6 +182,8 @@ type hostEditor struct {
 	// server needs.
 	reconnectOnResize                                                                                                               bool
 	viaSSH, clipboard, console, noAudio, microphone, allMonitors, standardSecurity, tlsOnly, legacyTLS, rawNTLM, noH264, chromeless bool
+	// spiceTLS is a SPICE host's switch to connect to the server's TLS port.
+	spiceTLS bool
 	// standardFallback accepts Standard RDP Security from a server that offers
 	// no TLS; the connection page's action turns it on
 	// (State.retryWithStandardSecurity). Standard security alone and TLS only
@@ -343,7 +346,7 @@ func (editor *hostEditor) portNumber() (uint16, bool) {
 // machine under another account, or reached through a bastion under another name,
 // is a different host, and so is the same server filed in a second group.
 func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.Messages) string {
-	if editor.protocol != protocolWSL && editor.value(fieldAddress) == "" {
+	if editor.protocol != protocolWSL && (editor.value(fieldAddress) == "" || editor.protocol == protocolWeb && strings.TrimSpace(editor.value(fieldAddress)) == "") {
 		if editor.protocol == protocolSerial {
 			return messages.ErrDeviceRequired
 		}
@@ -371,6 +374,10 @@ func (editor *hostEditor) validate(hosts []Host, ignoreID uint32, messages i18n.
 	} else if editor.protocol == protocolADB {
 		if !validEndpoint(protocolADB, editor.value(fieldAddress)) {
 			return messages.Tools.ADBInvalid
+		}
+	} else if editor.protocol == protocolWeb {
+		if !validEndpoint(protocolWeb, strings.TrimSpace(editor.value(fieldAddress))) {
+			return messages.ErrWebURLInvalid
 		}
 	} else if editor.protocol == protocolSerial {
 		if !validEndpoint(protocolSerial, editor.value(fieldAddress)) {
@@ -546,6 +553,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.autoMirror = host.Protocol == protocolADB && host.AutoMirror
 	editor.forwardX11 = host.ForwardX11
 	editor.agentForward = host.AgentForward
+	editor.shareTabs = host.ShareTabs
 	editor.interactiveOnly = host.InteractiveOnly
 	editor.deviceConsole = host.DeviceConsole
 	editor.noHistory = host.NoHistory
@@ -557,7 +565,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.localStart, editor.remoteStart = text.Editor{}, text.Editor{}
 	editor.localStart.Insert(host.SFTPLocalStart)
 	editor.remoteStart.Insert(host.SFTPRemoteStart)
-	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
+	editor.advancedOpen = host.isSSH() && (host.Algo != nil || host.ForwardX11 || host.AgentForward || host.ShareTabs || host.interactiveOnly() || host.NoHistory || host.AutoRecord || host.IdentitiesOnly || host.LoginCommand != "" || host.LoginPrompt != "" || host.SetEnv != "" || host.LoginCommandPolicy != loginFailureStop)
 	if idleKeepAliveProtocol(host.Protocol) && (host.IdleKeepAlive > 0 || host.IdleInput != idleInputProtocolDefault) {
 		editor.advancedOpen = true
 	}
@@ -587,6 +595,7 @@ func (editor *hostEditor) load(host Host) {
 	editor.microphone = host.Protocol == protocolRDP && host.Microphone
 	editor.allMonitors = host.Protocol == protocolRDP && host.AllMonitors
 	editor.tlsOnly = host.Protocol == protocolRDP && host.TLSOnly
+	editor.spiceTLS = host.Protocol == protocolSPICE && host.SpiceTLS
 	editor.standardSecurity = host.Protocol == protocolRDP && host.StandardSecurity && !editor.tlsOnly
 	editor.standardFallback = host.Protocol == protocolRDP && host.StandardFallback
 	editor.legacyTLS = host.Protocol == protocolRDP && host.LegacyTLS
@@ -609,6 +618,9 @@ func (editor *hostEditor) load(host Host) {
 	if host.Protocol == protocolSerial {
 		editor.port.Insert(host.Line.String())
 		editor.ports = serialPorts()
+		return
+	}
+	if host.isWeb() {
 		return
 	}
 	editor.port.Insert(strconv.Itoa(int(host.Port)))
@@ -662,6 +674,8 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.LoginCommand, host.NoHistory, host.AutoRecord = strings.TrimSpace(editor.wslCommand.String()), editor.noHistory, editor.autoRecord
 	} else if editor.protocol == protocolSerial {
 		host.Line, _ = serial.ParseLine(editor.value(fieldPort), editor.flow)
+	} else if editor.protocol == protocolWeb {
+		host.Address = strings.TrimSpace(editor.value(fieldAddress))
 	} else {
 		host.Port, _ = editor.portNumber()
 	}
@@ -672,8 +686,11 @@ func (editor *hostEditor) host(id uint32) Host {
 		host.Backspace = editor.backspace
 	}
 	host.EnterCRLF = editor.protocol.hasEnterKeyChoice() && editor.enterCRLF
-	if editor.protocol == protocolVNC || editor.protocol == protocolRDP {
+	if editor.protocol == protocolVNC || editor.protocol == protocolRDP || editor.protocol == protocolSPICE {
 		host.ViaSSH, host.Clipboard, host.Chromeless = editor.viaSSH, editor.clipboard, editor.chromeless
+	}
+	if editor.protocol == protocolSPICE {
+		host.SpiceTLS = editor.spiceTLS
 	}
 	if editor.protocol == protocolRDP {
 		host.ReconnectOnResize = editor.reconnectOnResize
@@ -714,6 +731,7 @@ func (editor *hostEditor) host(id uint32) Host {
 		}
 		host.ForwardX11 = editor.forwardX11
 		host.AgentForward = editor.agentForward
+		host.ShareTabs = editor.shareTabs && !editor.bootTerminal()
 		host.InteractiveOnly = editor.interactiveOnly
 		host.DeviceConsole = editor.deviceConsole
 		host.NoHistory = editor.noHistory
@@ -740,7 +758,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	if editor.protocol == protocolADB {
 		host.AutoMirror = editor.autoMirror
 	}
-	if editor.protocol != protocolSerial && editor.protocol != protocolADB && !host.isWSL() {
+	if editor.protocol != protocolSerial && editor.protocol != protocolADB && editor.protocol != protocolWeb && !host.isWSL() {
 		host.Proxy = cloneOutboundProxy(editor.proxy)
 		host.ProxyProfile, host.ProxyBypass = editor.proxyProfile, editor.proxyBypass
 	}
@@ -755,7 +773,7 @@ func (editor *hostEditor) host(id uint32) Host {
 	// identity shares its password, a key identity shares its key and login
 	// name. A private-key host pinned to a raw key keeps no identity.
 	switch {
-	case editor.protocol == protocolVNC, editor.protocol == protocolRDP:
+	case editor.protocol == protocolVNC, editor.protocol == protocolRDP, editor.protocol == protocolSPICE:
 		host.Credential = editor.credential
 	case editor.protocol == protocolSSH && (editor.auth.usesPassword() || editor.auth == authPrivateKey):
 		host.Credential = editor.credential
@@ -807,6 +825,7 @@ func (editor *hostEditor) reset() {
 	editor.identitiesOnly = false
 	editor.authOpen, editor.identityOpen, editor.credentialOpen = false, false, false
 	editor.autoMirror = false
+	editor.shareTabs = false
 	editor.forwardX11, editor.agentForward, editor.noHistory, editor.autoRecord, editor.transfer = false, false, false, false, transferAuto
 	editor.interactiveOnly, editor.deviceConsole = false, false
 	editor.agentAccess = false
@@ -828,6 +847,7 @@ func (editor *hostEditor) reset() {
 	editor.clipboard = true
 	editor.reconnectOnResize = false
 	editor.standardSecurity, editor.tlsOnly, editor.legacyTLS, editor.rawNTLM, editor.noH264 = false, false, false, false, false
+	editor.spiceTLS = false
 	editor.standardFallback = false
 	editor.colorDepth, editor.desktopEncoding, editor.effects = 0, desktop.EncodingAuto, desktop.DefaultEffects()
 }
@@ -838,7 +858,7 @@ func (editor *hostEditor) defaultPortText(protocol hostProtocol) string {
 	if protocol == protocolSerial {
 		return serial.Default.String()
 	}
-	if protocol == protocolADB {
+	if protocol == protocolADB || protocol == protocolWeb {
 		return ""
 	}
 	return strconv.Itoa(int(editor.protocolPort(protocol)))
@@ -971,9 +991,12 @@ func (editor *hostEditor) applyProtocol(previous hostProtocol) {
 		editor.terminal = terminalSSH
 	}
 	if !editor.iconChosen {
-		if protocol == protocolSerial {
+		switch {
+		case protocol == protocolSerial:
 			editor.icon = hostIconSerial
-		} else if editor.icon == hostIconSerial {
+		case protocol == protocolWeb:
+			editor.icon = hostIconGlobe
+		case editor.icon == hostIconSerial || editor.icon == hostIconGlobe:
 			editor.icon = hostIconAuto
 		}
 	}

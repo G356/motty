@@ -112,10 +112,14 @@ type savedState struct {
 	// ConnectionDebugLog enables the redacted SSH connection trace written to
 	// the diagnostics log. It is device-local and off by default: a detailed
 	// trace can be large and is only wanted while investigating a failure.
-	ConnectionDebugLog bool   `json:"connection_debug_log,omitempty"`
-	CloseOnEnd         string `json:"close_on_end,omitempty"`
-	RestoreConnect     string `json:"restore_connect,omitempty"`
-	ShareConnections   string `json:"share_connections,omitempty"`
+	ConnectionDebugLog bool `json:"connection_debug_log,omitempty"`
+	// MonitorPanelAutoOpen shows the resource monitor beside a workspace when
+	// its session connects. It is off by default, so no state written before
+	// the choice existed starts sampling on its own.
+	MonitorPanelAutoOpen bool   `json:"monitor_panel_auto_open,omitempty"`
+	CloseOnEnd           string `json:"close_on_end,omitempty"`
+	RestoreConnect       string `json:"restore_connect,omitempty"`
+	ShareConnections     string `json:"share_connections,omitempty"`
 	// StartupLocal and StartupHosts are what a launch opens: a local terminal,
 	// and the saved hosts to connect, by their catalog ids.
 	StartupLocal bool     `json:"startup_local,omitempty"`
@@ -189,6 +193,7 @@ type savedState struct {
 	SFTPClearCompleted        bool         `json:"sftp_clear_uploads,omitempty"`
 	SFTPDownloadByHostDate    bool         `json:"sftp_download_by_host_date,omitempty"`
 	SFTPTransferAutoOpenOff   bool         `json:"sftp_transfer_auto_open_off,omitempty"`
+	SFTPPinnedTab             bool         `json:"sftp_pinned_tab,omitempty"`
 	SFTPDirectoryTree         bool         `json:"sftp_directory_tree,omitempty"`
 	SFTPRenameOnClick         bool         `json:"sftp_rename_on_click,omitempty"`
 	SFTPHiddenOff             bool         `json:"sftp_hidden_off,omitempty"`
@@ -202,8 +207,9 @@ type savedState struct {
 	PanelDocks            *savedPanelDocks    `json:"panel_docks,omitempty"`
 	SFTPPanelWidth        float32             `json:"sftp_panel_width,omitempty"`
 	SFTPDefaultSort       int                 `json:"sftp_default_sort,omitempty"`
-	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"`
-	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`
+	SFTPWindowOrder       string              `json:"sftp_window_order,omitempty"` // legacy: ignored
+	SFTPOpenMode          string              `json:"sftp_open_mode,omitempty"`    // legacy: ignored
+	SFTPWorkspace         *savedSFTPWorkspace `json:"sftp_workspace,omitempty"`
 	FilePreviewMB         int                 `json:"file_preview_mb,omitempty"`
 	SFTPColumns           string              `json:"sftp_columns,omitempty"`
 	SFTPDownloadDirectory string              `json:"sftp_download_directory,omitempty"`
@@ -297,6 +303,8 @@ type savedState struct {
 	HostView               string           `json:"host_view,omitempty"`
 	HostOrder              string           `json:"host_order,omitempty"`
 	HiddenHostFields       []string         `json:"hidden_host_fields,omitempty"`
+	HostColumnWidths       hostColumnWidths `json:"host_column_widths,omitzero"`
+	HostColumnFits         hostColumnWidths `json:"host_column_fits,omitzero"`
 	HostSideWidth          float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen           bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen         bool             `json:"hosts_panel_open,omitempty"`
@@ -415,9 +423,10 @@ type savedHost struct {
 	User    string   `json:"user,omitempty"`
 	Port    uint16   `json:"port,omitempty"`
 	System  string   `json:"system,omitempty"`
-	// ProbesAnswered is what connections learned about the host, saved beside
-	// System rather than with how it is reached.
+	// ProbesAnswered and ProbesRefused are what connections learned about the
+	// host, saved beside System rather than with how it is reached.
 	ProbesAnswered bool `json:"probes_answered,omitempty"`
+	ProbesRefused  bool `json:"probes_refused,omitempty"`
 	savedTransport
 }
 
@@ -726,6 +735,7 @@ func (state *State) snapshot() savedState {
 		ConnectionKeepAliveOff:     state.connectionKeepAlive == 0,
 		ConnectionReconnect:        state.connectionReconnect.String(),
 		ConnectionDebugLog:         state.sshDebugLogEnabled(),
+		MonitorPanelAutoOpen:       state.monitorPanelAutoOpen,
 		CloseOnEnd:                 state.closeOnEnd.saved(),
 		RestoreConnect:             state.restoreConnect.String(),
 		ShareConnections:           state.shareConnections.String(),
@@ -792,6 +802,7 @@ func (state *State) snapshot() savedState {
 		SFTPPanelAutoOpen:          state.sftpPanelAutoOpen,
 		SFTPClearCompleted:         state.sftpClearCompleted,
 		SFTPTransferAutoOpenOff:    state.sftpTransferAutoOpenOff,
+		SFTPPinnedTab:              state.sftpPinnedTab,
 		SFTPDirectoryTree:          state.sftpDirectoryTree,
 		SFTPRenameOnClick:          state.sftpRenameOnClick,
 		// Stored negated so a state written before the choice was remembered
@@ -800,8 +811,7 @@ func (state *State) snapshot() savedState {
 		SFTPLocalShowHidden:        state.sftpLocalShowHidden,
 		SFTPPanelWidth:             state.sftpPanelWidth,
 		SFTPDefaultSort:            state.sftpDefaultSort,
-		SFTPWindowOrder:            state.sftpWindowOrder.String(),
-		SFTPOpenMode:               state.sftpOpenMode.String(),
+		SFTPWorkspace:              state.savedSFTPWorkspace(),
 		FilePreviewMB:              state.filePreviewMB,
 		SFTPColumns:                state.sftpColumns.String(),
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
@@ -894,6 +904,7 @@ func (state *State) snapshot() savedState {
 			ID: host.CatalogID, Label: host.Label, Group: host.Group, Tags: splitHostTags(host), Notes: host.Notes, Icon: host.Icon.String(), Color: host.Color,
 			Address: host.Address, User: host.User, Port: host.Port, System: host.System.String(),
 			ProbesAnswered: host.ProbesAnswered,
+			ProbesRefused:  host.ProbesRefused,
 			savedTransport: host.transport(),
 		})
 	}
@@ -930,12 +941,7 @@ func (state *State) snapshot() savedState {
 		}
 	}
 	for _, forward := range state.forwards {
-		saved.Forwards = append(saved.Forwards, savedForward{
-			ID: forward.ID, Label: forward.Label, Mode: forward.savedMode(), HostLabel: forward.HostLabel, HostAddress: forward.HostAddress,
-			HostUser: forward.HostUser, HostPort: forward.HostPort, LocalPort: forward.LocalPort,
-			DestinationHost: forward.DestinationHost, DestinationPort: forward.DestinationPort,
-			Resume: forward.Resume, AutoStart: forward.AutoStart, ViaShell: forward.ViaShell, Relay: forward.Relay,
-		})
+		saved.Forwards = append(saved.Forwards, savedForwardOf(forward))
 		if address := bindAddressForSave(strings.TrimSpace(forward.BindAddress)); address != "" {
 			if saved.ForwardBindAddresses == nil {
 				saved.ForwardBindAddresses = make(map[string]string)
@@ -985,6 +991,8 @@ func (state *State) snapshot() savedState {
 	saved.HostView = state.hostView.saved()
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
+	saved.HostColumnWidths = state.hostList.columns.chosen
+	saved.HostColumnFits = state.hostList.columns.fitted
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1092,10 +1100,18 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if err == nil || !errors.Is(err, configstore.ErrConflict) || state.saveRetrying || !refreshConflict || len(expected) > 0 {
 		return err
 	}
-	// Another window changed what this save was built on. Its shared records win,
-	// as the conflict said; this window's device-local changes — its open
-	// sessions, its settings, the time it just recorded — still go in, so a
-	// window that read the store a moment ago is not refused until it restarts.
+	// Another window changed what this save was built on. Read the shared records
+	// from the store again, then lay the shared records this window changed since
+	// that base over them, so neither window's edit is dropped. Device-local
+	// changes — open sessions, settings, the time just recorded — still go in,
+	// so a window that read the store a moment ago is not refused until it
+	// restarts.
+	previousBase := state.configBase
+	desired := state.snapshot()
+	desiredEntries, _, _, splitErr := splitState(desired, previousBase, state.configDefaults)
+	if splitErr != nil {
+		return splitErr
+	}
 	state.saveRetrying = true
 	reloadErr := state.refreshShared()
 	state.saveRetrying = false
@@ -1110,22 +1126,33 @@ func (state *State) saveWithResultModeRecovery(flushSync, refreshConflict, notif
 	if err != nil {
 		return err
 	}
+	entries, err = rebaseEntries(entries, previousBase, desiredEntries)
+	if err != nil {
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+		return err
+	}
 	localValues, err := routeLocalState(state.configBase, local)
 	if err != nil {
 		return err
 	}
 	localValues.windowName, localValues.window = state.configBase.windowName, window
-	// The refreshed base already holds every shared record, so this writes the
-	// local document alone and keeps the base it was built on.
-	if _, err := writeEntries(state.config, state.configBase, entries, localValues); err != nil {
+	shared, err := writeEntries(state.config, state.configBase, entries, localValues)
+	if err != nil {
 		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
 		return err
 	}
+	// Read the merged records back so this window shows both its own change and
+	// the other window's.
+	if reloadErr := state.refreshShared(); reloadErr != nil {
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, reloadErr)
+		return reloadErr
+	}
+	snapshot = state.snapshot()
 	// This save replaced the store the other windows were built on, so the ones
 	// showing configuration it changed have to read it back, exactly as a save
 	// that did not have to retry does.
 	if notify {
-		state.configurationSaved(changedSavedFields(state.lastSaved, snapshot), false, flushSync)
+		state.configurationSaved(changedSavedFields(state.lastSaved, snapshot), shared, flushSync)
 	}
 	state.lastSaved, state.hasSaved = snapshot, true
 	state.status = previous
@@ -1184,6 +1211,11 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 // too, tells them to read it. A save that only moved this window's own tabs
 // leaves them alone, and so does one that found the store already holding it.
 func (state *State) configurationSaved(changes []savedFieldChange, shared, flushSync bool) {
+	if hub := state.ai.desktopMCPHub; hub != nil && slices.ContainsFunc(changes, func(change savedFieldChange) bool {
+		return change.name == "hosts" || change.name == "agent_hosts" || change.name == "agent_host_mode"
+	}) {
+		hub.revokeDesktopSFTPHostGrants(state)
+	}
 	if shared && flushSync {
 		state.scheduleSync()
 	}
@@ -1216,6 +1248,7 @@ func (state *State) restore(saved savedState) {
 	state.restoreWorkspaceLayouts(saved.WorkspaceLayouts)
 	state.rebuildTabOptions()
 	state.restoreWorkspace(saved.Workspace)
+	state.restoreSFTPWorkspace(saved.SFTPWorkspace)
 	state.restoreNoteSidebars(saved.NoteSidebars, saved.NoteView.Panel)
 	migratedPanels := state.migratePanelDocks(saved)
 	if state.mergedHosts || staleDefaults || migratedPanels || saved.Theme == "terminal" {
@@ -1454,6 +1487,8 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
 	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
+	state.hostList.columns.chosen = saved.HostColumnWidths
+	state.hostList.columns.fitted = saved.HostColumnFits
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
 	if state.hostOrder != hostOrderManual {
@@ -1480,6 +1515,7 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	state.connectionReconnect = reconnectPolicyFromString(saved.ConnectionReconnect)
 	state.setSSHDebugLog(saved.ConnectionDebugLog)
+	state.monitorPanelAutoOpen = saved.MonitorPanelAutoOpen
 	state.closeOnEnd = closeOnEndPolicyFromString(saved.CloseOnEnd)
 	state.terminalClipboard = terminalClipboardPolicyFromString(saved.TerminalClipboard)
 	state.terminalIntense = terminalIntenseFromString(saved.TerminalIntense)
@@ -1665,6 +1701,9 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	if toolbarChanged {
 		state.refitToolbarDock()
+	}
+	if hub := state.ai.desktopMCPHub; hub != nil {
+		hub.revokeDesktopSFTPHostGrants(state)
 	}
 	// The cell follows the font and the line-spacing choice together; the next paint
 	// measures it, and refits open terminals when a synced setting changed it.
