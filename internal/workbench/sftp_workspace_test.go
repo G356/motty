@@ -18,12 +18,176 @@ import (
 	"motty/internal/sshconn"
 )
 
+func TestSFTPlinkWithPasswordDoesNotBorrowConnectedSession(t *testing.T) {
+	world, options := newSharingWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	conn := world.connectFirst(t, state)
+	conn.shell(t).say("\x1b[0m")
+	state.Wake()
+	state.shareConnections = shareConnectionsOn
+	host := state.sessions[0].host
+	if host.ID == 0 {
+		t.Fatal("connected terminal session has no saved host id")
+	}
+
+	parsed, err := parseConnection("sftp://deploy:ticket@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialsBefore := len(world.conns)
+	state.connectParsed(parsed)
+
+	if len(world.conns) != dialsBefore+1 || len(world.shared) != 0 {
+		t.Fatalf("sftp link with password dialed %d connections and borrowed %d, want %d dialed and none borrowed",
+			len(world.conns)-dialsBefore, len(world.shared), 1)
+	}
+	w := state.sftpWorkspace
+	if w == nil {
+		t.Fatal("sftp workspace not initialized")
+	}
+	var tab *sftpPaneTab
+	for _, candidate := range w.allTabs() {
+		if candidate != nil && !candidate.isLocal() && candidate.hostID == host.ID && candidate.session.host.linkOrigin != 0 {
+			tab = candidate
+			break
+		}
+	}
+	if tab == nil {
+		t.Fatal("sftp link did not open a remote tab")
+	}
+	if !tab.ownsConnection || tab.session.host.linkPassword != "ticket" {
+		t.Fatalf("sftp tab ownsConnection=%v linkPassword=%q, want its own ticket connection", tab.ownsConnection, tab.session.host.linkPassword)
+	}
+	firstOrigin := tab.session.host.linkOrigin
+
+	second, err := parseConnection("sftp://deploy:ticket2@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsed(second)
+	if len(world.conns) != dialsBefore+2 || len(world.shared) != 0 {
+		t.Fatalf("second sftp link dialed %d connections and borrowed %d, want %d dialed and none borrowed",
+			len(world.conns)-dialsBefore-1, len(world.shared), 1)
+	}
+	for _, candidate := range state.sftpWorkspace.allTabs() {
+		if candidate.session.host.linkPassword == "ticket2" && candidate.session.host.linkOrigin == firstOrigin {
+			t.Fatal("second sftp link reused the first link's credential origin")
+		}
+	}
+}
+
+func TestSFTPlinkReconnectDoesNotBorrowAfterPasswordUsed(t *testing.T) {
+	world, options := newSharingWorld(t)
+	options.Invalidate = func() {}
+	state := newTestState(t, options)
+	t.Cleanup(state.Close)
+	world.connectFirst(t, state)
+	state.Wake()
+	state.shareConnections = shareConnectionsOn
+
+	parsed, err := parseConnection("sftp://deploy:ticket@prod.example.com:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.connectParsed(parsed)
+	w := state.sftpWorkspace
+	if w == nil {
+		t.Fatal("sftp workspace not initialized")
+	}
+	var tab *sftpPaneTab
+	for _, candidate := range w.allTabs() {
+		if candidate != nil && !candidate.isLocal() && candidate.session.host.linkOrigin != 0 {
+			tab = candidate
+			break
+		}
+	}
+	if tab == nil {
+		t.Fatal("sftp link did not open a remote tab")
+	}
+	// Answering the password prompt consumes the one-time password; the
+	// origin stays, so a reconnect still authenticates on its own.
+	tab.session.host.linkPassword = ""
+	dialsBefore := len(world.conns)
+	tab.dialOwned(false)
+	if len(world.shared) != 0 {
+		t.Fatalf("reconnect borrowed %d connections, want its own", len(world.shared))
+	}
+	if len(world.conns) != dialsBefore+1 {
+		t.Fatalf("reconnect dialed %d connections, want %d", len(world.conns)-dialsBefore, 1)
+	}
+}
+
+func TestLinkOpenDoesNotReuseAcrossStartupReuse(t *testing.T) {
+	t.Run("link does not reuse the saved host's session", func(t *testing.T) {
+		world, options := newSharingWorld(t)
+		state := newTestState(t, options)
+		t.Cleanup(state.Close)
+		state.startupReuse = true
+		world.connectFirst(t, state)
+
+		parsed, err := parseConnection("ssh://deploy:ticket@prod.example.com:22")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dialsBefore := len(world.conns)
+		state.connectParsed(parsed)
+		if len(world.conns) != dialsBefore+1 {
+			t.Fatalf("ssh link with password dialed %d connections, want %d", len(world.conns)-dialsBefore, 1)
+		}
+		found := false
+		for i := range state.sessions {
+			if state.sessions[i].host.linkOrigin != 0 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("ssh link opened no session with a link origin")
+		}
+	})
+	t.Run("saved host does not reuse the link's session", func(t *testing.T) {
+		world, options := newSharingWorld(t)
+		state := newTestState(t, options)
+		t.Cleanup(state.Close)
+		state.startupReuse = true
+
+		parsed, err := parseConnection("ssh://deploy:ticket@prod.example.com:22")
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.connectParsed(parsed)
+		if len(world.conns) != 1 {
+			t.Fatalf("ssh link dialed %d connections, want 1", len(world.conns))
+		}
+		var linkID uint32
+		for i := range state.sessions {
+			if state.sessions[i].host.linkOrigin != 0 {
+				linkID = state.sessions[i].ID
+			}
+		}
+		if linkID == 0 {
+			t.Fatal("ssh link opened no session with a link origin")
+		}
+		opened := state.openHostSession(state.hosts[0])
+		if opened == nil || opened.ID == linkID {
+			t.Fatal("saved host reused the link's session")
+		}
+		if len(world.conns) != 2 {
+			t.Fatalf("saved host dialed %d connections, want 1 more", len(world.conns)-1)
+		}
+	})
+}
+
 func TestPinnedSFTPTabFirstOpenCloseAllAndMemoryPersistence(t *testing.T) {
 	options := freshOptions(t)
 	state := newTestState(t, options)
 	hostA := Host{ID: 101, CatalogID: "h-a", Label: "prod-a", Protocol: protocolSSH, Address: "10.0.0.1", Port: 22, User: "root", Group: "prod"}
 	hostB := Host{ID: 102, CatalogID: "h-b", Label: "prod-b", Protocol: protocolSSH, Address: "10.0.0.2", Port: 22, User: "root", Group: "prod"}
 	state.hosts = append(state.hosts, hostA, hostB)
+	// The pinned tab is hidden by default until the setting asks for it.
+	state.sftpPinnedTab = true
+	state.chrome.geometry.valid = false
 
 	// 1. Pinned SFTP tab appears next to Home in top bar and opens first-open default:
 	// Left = Local (with sub-tab strip visible), Right = Empty.
@@ -1178,6 +1342,53 @@ func TestSFTPWorkspaceAuditRegressions(t *testing.T) {
 	})
 }
 
+// TestSFTPWorkspaceDragBadgeStaysOverDropTarget covers dragging a file onto
+// the opposite pane: the drop hint must not replace the badge that names what
+// is being dragged.
+func TestSFTPWorkspaceDragBadgeStaysOverDropTarget(t *testing.T) {
+	state, _, w, localTab, _, _, localDir := openSFTPWorkspaceFixture(t)
+	size := gfx.Size{Width: 1280, Height: 800}
+	var canvas gfx.Canvas
+	state.Paint(&canvas, size)
+
+	remoteList := w.ui.list[1]
+	if remoteList.Width <= 0 || remoteList.Height <= 0 {
+		t.Fatalf("remote list rect = %+v, want laid out", remoteList)
+	}
+	entry := localTab.folder().rows[rowIndexOnSide(t, w, 0, "local.yml")].entry
+	w.drag = sftpWindowDrag{
+		active: true, fromLocal: true, fromSide: 0, fromTabID: localTab.id,
+		sourceDir: localDir, entries: []sftpclient.Entry{entry},
+	}
+	point := gfx.Point{X: remoteList.X + remoteList.Width/2, Y: remoteList.Y + remoteList.Height/2}
+	w.trackFileDrag(gfx.PointerEvent{Kind: gfx.PointerMove, X: point.X, Y: point.Y, Viewport: size})
+	if w.drag.target.kind != sftpDragPeer || w.drag.target.peer != w || w.drag.target.side != 1 {
+		t.Fatalf("drag target = %+v, want the remote pane", w.drag.target)
+	}
+
+	var painted gfx.Canvas
+	state.Paint(&painted, size)
+	texts := painted.Texts()
+	hint, badge := -1, -1
+	for index, txt := range texts {
+		if txt.Value == state.messages.SFTPWindow.DropUploadHint {
+			hint = index
+		}
+		if txt.Value == "local.yml" && txt.Layer == tooltipLayer {
+			badge = index
+		}
+	}
+	if hint < 0 {
+		t.Fatal("the drop target hint was not painted")
+	}
+	if badge < 0 {
+		t.Fatal("the dragged file badge was not painted over the drop target")
+	}
+	if texts[badge].Layer <= texts[hint].Layer {
+		t.Fatalf("badge layer = %d, drop hint layer = %d; want the badge above the hint", texts[badge].Layer, texts[hint].Layer)
+	}
+}
+
 // TestSFTPWorkspaceCrossWindowDragDrop covers dragging files between the pinned
 // SFTP workspaces of two windows in the same process group.
 func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
@@ -1193,6 +1404,24 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 	frameB := gfx.Rect{X: 1400, Y: 120, Width: 1280, Height: 800}
 	stateA.SetWindow(func() (gfx.Rect, bool) { return frameA, true }, func() bool { return true })
 	stateB.SetWindow(func() (gfx.Rect, bool) { return frameB, true }, func() bool { return true })
+
+	// Both windows point at the same server, so a remote-to-remote drop runs
+	// the direct cp on B's connection instead of relaying through this computer.
+	fakeB, ok := tabB.session.conn.(*fakeConn)
+	if !ok {
+		t.Fatalf("B's file connection = %T, want *fakeConn", tabB.session.conn)
+	}
+	fakeB.mu.Lock()
+	fakeB.exec = func(_ context.Context, command string, _ int) (sshconn.ExecResult, error) {
+		if strings.Contains(command, "cp -pPR --") {
+			remoteB.mu.Lock()
+			remoteB.entries["/srv/drop"] = append(remoteB.entries["/srv/drop"], workbenchFileInfo{name: "notes.txt", size: 11, mode: 0o644, when: time.Unix(1_700_000_300, 0)})
+			remoteB.files["/srv/drop/notes.txt"] = []byte("hello world")
+			remoteB.mu.Unlock()
+		}
+		return sshconn.ExecResult{ExitCode: 0}, nil
+	}
+	fakeB.mu.Unlock()
 
 	remoteB.mu.Lock()
 	remoteB.entries["/srv/drop"] = []os.FileInfo{}
@@ -1210,8 +1439,9 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 	}
 	remotePoint := gfx.Point{X: frameB.X + remoteList.X + remoteList.Width/2, Y: frameB.Y + remoteList.Y + remoteList.Height/2}
 
-	// Remote -> remote across windows: dragging notes.txt from A's remote tab
-	// onto B's visible remote list queues the copy in B's workspace.
+	// Remote -> remote across windows on one server: dragging notes.txt from
+	// A's remote tab onto B's visible remote list queues the direct copy in
+	// B's workspace.
 	notesIdx := rowIndexOnSide(t, wA, 1, "notes.txt")
 	notesEntry := tabA.folder().rows[notesIdx].entry
 	wA.drag = sftpWindowDrag{
@@ -1233,8 +1463,14 @@ func TestSFTPWorkspaceCrossWindowDragDrop(t *testing.T) {
 		t.Fatal("foreign highlight remained active after drag ended")
 	}
 	waitSFTPWorkspace(t, stateB, func() bool {
-		return workspaceTransferCompleted(tabB.view, sftpclient.OperationRemoteCopy, "/srv/drop")
+		return workspaceTransferCompleted(tabB.view, sftpclient.OperationDirectCopy, "/srv/drop")
 	})
+	fakeB.mu.Lock()
+	execCalls := strings.Join(fakeB.commandCalls, "\n")
+	fakeB.mu.Unlock()
+	if !strings.Contains(execCalls, "cp -pPR --") {
+		t.Fatalf("cross-window same-server copy did not run the remote cp: %q", execCalls)
+	}
 	if got := string(remoteB.files["/srv/drop/notes.txt"]); got != "hello world" {
 		t.Fatalf("cross-window remote copy = %q, want hello world", got)
 	}

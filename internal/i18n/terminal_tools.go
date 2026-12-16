@@ -152,6 +152,19 @@ type ToolsMessages struct {
 	SnippetMoveDown           string
 	StatusSnippetRemovedFmt   string
 	SnippetAdd                string
+	SnippetImportMenu         string
+	SnippetExportMenu         string
+	SnippetImportPickerTitle  string
+	SnippetExportPickerTitle  string
+	SnippetImportTooLarge     string
+	SnippetImportEmpty        string
+	SnippetImportInvalid      string
+	SnippetJSONFilter         string
+	SnippetTextFilter         string
+	SnippetImportAllSkipFmt   string
+	SnippetImportResultFmt    string
+	SnippetExportNothing      string
+	SnippetExportResultFmt    string
 	SnippetEdit               string
 	SnippetCopyContent        string
 	SnippetSend               string
@@ -303,6 +316,8 @@ type ToolsMessages struct {
 	WordSeparatorsPlaceholder  string
 	RightClickPasteRow         string
 	RightClickPasteDescription string
+	CtrlVPasteRow              string
+	CtrlVPasteDescription      string
 	InputClickRow              string
 	InputClickDescription      string
 	LinkPlainClickRow          string
@@ -506,6 +521,8 @@ type ToolsMessages struct {
 	BroadcastScopeAll         string
 	BroadcastScopeTab         string
 	BroadcastTip              string
+	BroadcastPause            string
+	BroadcastResume           string
 	BroadcastAllStart         string
 	StatusBroadcastAllOnFmt   string
 	StatusBroadcastOnFmt      string
@@ -771,6 +788,8 @@ type ToolsMessages struct {
 	DropTerminalUploadFmt           string
 	DropTerminalDoneFmt             string
 	DropTerminalFailedFmt           string
+	DropRZNotStarted                string
+	DropRZNothingSent               string
 	DropDesktopFiles                string
 	DesktopFilesTitle               string
 	DesktopFilesOfferedFmt          string // count, size
@@ -1089,6 +1108,17 @@ type ToolsMessages struct {
 	RemoteColSubnet                 string
 	RemoteColDriver                 string
 	RemoteColScope                  string
+	RemoteNetworkMembersFmt         string
+	RemoteNetworkMembersRunningFmt  string
+	RemoteGroupAllRunningFmt        string
+	RemoteGroupPartialRunningFmt    string
+	RemoteGroupStoppedFmt           string
+	RemoteNetworkExpandAll          string
+	RemoteNetworkCollapseAll        string
+	RemoteImageExpandAll            string
+	RemoteImageCollapseAll          string
+	RemoteNetworkNoMembers          string
+	RemoteNetworkMemberUnlisted     string
 	RemoteEmptyImages               string
 	RemoteEmptyVolumes              string
 	RemoteEmptyNetworks             string
@@ -1150,7 +1180,36 @@ type ToolsMessages struct {
 	RemoteContainerNetworkIO            string
 	RemoteContainerBlockIO              string
 	RemoteContainerPIDs                 string
+	RemoteContainerUsage                string
 	RemoteContainerUsageFailedFmt       string
+	// The network tab of the container details: where the container is attached,
+	// and the changes the engine makes to that.
+	RemoteContainerNetworksEmpty                  string
+	RemoteContainerNetworkAttachedFmt             string
+	RemoteContainerNetworkJoin                    string
+	RemoteContainerNetworkJoinTitle               string
+	RemoteContainerNetworkJoinDescription         string
+	RemoteContainerNetworkChoices                 string
+	RemoteContainerNetworkChoiceContainersFmt     string
+	RemoteContainerNetworkColIPv4                 string
+	RemoteContainerNetworkColGateway              string
+	RemoteContainerNetworkColMAC                  string
+	RemoteContainerNetworkColAliases              string
+	RemoteContainerNetworkLeave                   string
+	RemoteContainerNetworkLeaveDescriptionFmt     string
+	RemoteContainerNetworkReaddress               string
+	RemoteContainerNetworkReaddressDescriptionFmt string
+	RemoteContainerNetworkField                   string
+	RemoteContainerNetworkFieldPlaceholder        string
+	RemoteContainerNetworkIPField                 string
+	RemoteContainerNetworkOptionalIPField         string
+	RemoteContainerNetworkBadName                 string
+	RemoteContainerNetworkUnknownFmt              string
+	RemoteContainerNetworkBadIP                   string
+	RemoteContainerNetworkAddressTakenFmt         string
+	RemoteContainerNetworkAddressOutsideFmt       string
+	RemoteContainerNetworkAddressReserved         string
+	RemoteContainerNetworkAddressUnknownFmt       string
 
 	RemoteProcessCopyPID              string
 	RemoteProcessCopyUser             string
@@ -1525,6 +1584,8 @@ type ToolsMessages struct {
 	FilesReceiveQuietDescription         string
 	FilesSZOverwrite                     string
 	FilesSZOverwriteDescription          string
+	FilesDropRZ                          string
+	FilesDropRZDescription               string
 	FilesDownloadChooseFailed            string
 	FilesDownloadDirectoryInvalidFmt     string
 	FilesDownloadDirectorySavedFmt       string

@@ -34,8 +34,9 @@ const shortcutSchemaVersion = 1
 // workspace metadata to restore tabs without reconnecting. Run-local numeric
 // IDs are not saved; stable host catalog IDs are.
 type savedState struct {
-	RecentConnectSort bool                 `json:"recent_connect_sort,omitempty"`
-	RecentConnections map[string]time.Time `json:"recent_connections,omitempty"`
+	RecentConnectSort   bool                        `json:"recent_connect_sort,omitempty"`
+	RecentConnections   map[string]time.Time        `json:"recent_connections,omitempty"`
+	SFTPLastDirectories map[string]savedSFTPLastDir `json:"sftp_last_directories,omitempty"`
 	// LocalShellsExpanded keeps the new-tab picker listing the shells under the
 	// Local Terminal row once the user has opened it there.
 	LocalShellsExpanded bool `json:"local_shells_expanded,omitempty"`
@@ -141,6 +142,7 @@ type savedState struct {
 	DesktopCommandCtrlOff     bool         `json:"desktop_command_ctrl_off,omitempty"`
 	TerminalWordSeparators    string       `json:"terminal_word_separators,omitempty"`
 	TerminalRightClickPaste   bool         `json:"terminal_right_click_paste,omitempty"`
+	TerminalCtrlVPasteOff     bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
 	TabTitleMode              tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle          bool         `json:"terminal_tab_title,omitempty"`
 	TerminalShowLatency       bool         `json:"terminal_show_latency,omitempty"`
@@ -215,6 +217,7 @@ type savedState struct {
 	SFTPDownloadDirectory string              `json:"sftp_download_directory,omitempty"`
 	TerminalReceiveQuiet  bool                `json:"terminal_receive_quiet,omitempty"` // terminal receives skip the offer dialog
 	SZOverwrite           bool                `json:"sz_overwrite,omitempty"`
+	SFTPDropRZOff         bool                `json:"sftp_drop_rz_off,omitempty"`
 	SFTPTransferFilter    int                 `json:"sftp_transfer_filter,omitempty"`
 	DefaultEditor         string              `json:"default_editor,omitempty"` // this computer's editor for remote folders
 	CustomEditorPath      string              `json:"custom_editor_path,omitempty"`
@@ -710,6 +713,7 @@ func (state *State) snapshot() savedState {
 		RecentConnectSort:          state.recentConnectSort,
 		LocalShellsExpanded:        state.localShellsExpanded,
 		RecentConnections:          maps.Clone(state.recentConnections),
+		SFTPLastDirectories:        cloneSFTPLastDirectories(state.sftpLastDirs),
 		SSHAgent:                   savedAgent,
 		SSHAgentPath:               savedAgentPath,
 		TerminalFontSize:           int(state.terminalFontSize),
@@ -752,6 +756,7 @@ func (state *State) snapshot() savedState {
 		DesktopCommandCtrlOff:      state.desktopCommandCtrlOff,
 		TerminalWordSeparators:     state.terminalWordSeparators,
 		TerminalRightClickPaste:    state.terminalRightClickPaste,
+		TerminalCtrlVPasteOff:      state.terminalCtrlVPasteOff,
 		TabTitleMode:               state.tabTitleMode,
 		TerminalShowLatency:        state.terminalShowLatency,
 		TerminalToolbarPosition:    state.terminalToolbarPosition.String(),
@@ -817,6 +822,7 @@ func (state *State) snapshot() savedState {
 		SFTPDownloadDirectory:      savedSFTPDownloadDirectory(state.sftpDownloadDirectory),
 		TerminalReceiveQuiet:       state.terminalReceiveQuiet && state.sftpDownloadDirectory != "",
 		SZOverwrite:                state.szOverwrite,
+		SFTPDropRZOff:              state.sftpDropRZOff,
 		SFTPDownloadByHostDate:     state.sftpDownloadByHostDate,
 		SFTPTransferFilter:         state.transfers.filter,
 		DefaultEditor:              string(state.defaultEditor),
@@ -1211,11 +1217,6 @@ func (state *State) persistSnapshot(flushSync, notify bool, expected ...configst
 // too, tells them to read it. A save that only moved this window's own tabs
 // leaves them alone, and so does one that found the store already holding it.
 func (state *State) configurationSaved(changes []savedFieldChange, shared, flushSync bool) {
-	if hub := state.ai.desktopMCPHub; hub != nil && slices.ContainsFunc(changes, func(change savedFieldChange) bool {
-		return change.name == "hosts" || change.name == "agent_hosts" || change.name == "agent_host_mode"
-	}) {
-		hub.revokeDesktopSFTPHostGrants(state)
-	}
 	if shared && flushSync {
 		state.scheduleSync()
 	}
@@ -1227,6 +1228,8 @@ func (state *State) configurationSaved(changes []savedFieldChange, shared, flush
 // restore applies a loaded state at start: its settings and catalog, then the
 // sessions and the layout it left open.
 func (state *State) restore(saved savedState) {
+	state.restoring = true
+	defer func() { state.restoring = false }()
 	state.restoreSettings(saved)
 	// A build that changed a default chord migrates the bindings still holding
 	// the old one, once. It runs here rather than in restoreSettings because only
@@ -1357,6 +1360,7 @@ func (state *State) restoreLocal(saved savedState) {
 	state.recentConnectSort = saved.RecentConnectSort
 	state.localShellsExpanded = saved.LocalShellsExpanded
 	state.recentConnections = maps.Clone(saved.RecentConnections)
+	state.sftpLastDirs = cleanSFTPLastDirectories(saved.SFTPLastDirectories)
 	state.sessionLogsOff = saved.SessionLogsOff
 	state.restoreSessionLogsView(saved.SessionLogsView)
 	state.localProxyPort = defaultLocalProxyPort
@@ -1527,6 +1531,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalWordSeparators = saved.TerminalWordSeparators
 	state.terminalWordEditor = *text.NewEditor(saved.TerminalWordSeparators)
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
+	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
 	if state.tabTitleMode == "" && saved.TerminalTabTitle {
@@ -1701,9 +1706,6 @@ func (state *State) restoreShared(saved savedState) {
 	}
 	if toolbarChanged {
 		state.refitToolbarDock()
-	}
-	if hub := state.ai.desktopMCPHub; hub != nil {
-		hub.revokeDesktopSFTPHostGrants(state)
 	}
 	// The cell follows the font and the line-spacing choice together; the next paint
 	// measures it, and refits open terminals when a synced setting changed it.

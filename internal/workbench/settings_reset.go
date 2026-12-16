@@ -63,7 +63,7 @@ var (
 		"output_log_timestamp", "linux_ssh_bottom_rows",
 		"terminal_scrollbar_size", "terminal_cursor", "terminal_cursor_program", "terminal_cursor_steady",
 		"terminal_cursor_thickness", "terminal_clipboard", "terminal_copy_on_select", "terminal_word_separators",
-		"terminal_right_click_paste", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
+		"terminal_right_click_paste", "terminal_ctrl_v_paste_off", "terminal_input_click_off", "terminal_link_plain_click", "terminal_bell_off",
 		"tab_title_mode", "terminal_tab_title", "terminal_show_latency", "terminal_paste_image",
 		"terminal_paste_confirm_off", "terminal_paste_line_delay_ms", "terminal_close_confirm", "close_window_confirm", "terminal_password_hint",
 		"container_prefer_bash", "terminal_notifications", "local_start", "local_shell", "terminal_scheme", "terminal_scheme_dark",
@@ -81,7 +81,7 @@ var (
 		"sftp_panel_auto_open", "sftp_clear_uploads", "sftp_transfer_auto_open_off", "sftp_pinned_tab", "sftp_directory_tree",
 		"sftp_default_sort", "sftp_local_double_click",
 		"sftp_window_order", "sftp_open_mode", "file_preview_mb", "sftp_columns", "sftp_download_directory",
-		"terminal_receive_quiet", "sz_overwrite", "sftp_download_by_host_date",
+		"terminal_receive_quiet", "sz_overwrite", "sftp_drop_rz_off", "sftp_download_by_host_date",
 		"default_editor", "custom_editor_path",
 	}}
 )

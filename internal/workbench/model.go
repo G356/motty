@@ -139,6 +139,16 @@ type Host struct {
 	// that one connection and is cleared when it is used; it has no saved
 	// field, so it never reaches the state file.
 	linkPassword string
+	// quickConnect marks a temporary host made from a typed target. It is never
+	// saved with the host catalog; saving its password also remembers the
+	// account under the address and protocol.
+	quickConnect bool
+	// linkOrigin marks the link open that gave this host its one-time password.
+	// Copies made for a split keep it, another link open gets its own, and
+	// zero is an ordinary host. Transports are shared only within one origin,
+	// so a link neither borrows another connection nor lends its own after
+	// linkPassword is cleared. Runtime-only, never saved.
+	linkOrigin uint64
 	// Transfer is the file protocol of the host's file panel.
 	Transfer                        transferMode
 	SFTPLocalStart, SFTPRemoteStart string
@@ -173,6 +183,9 @@ type Host struct {
 	// for a server whose SPNEGO support is broken. NoH264 is an RDP host's
 	// too: the connection does not offer H.264, and the server paints with
 	// RemoteFX or ClearCodec.
+	// SharedFolder is an RDP host's too: a directory on this computer the
+	// remote system sees as a drive while the session lasts; empty shares
+	// nothing.
 	// Chromeless is a desktop host's: its page shows the picture alone,
 	// without the bar above it and the status line under it.
 	ViaSSH            bool
@@ -188,6 +201,7 @@ type Host struct {
 	LegacyTLS         bool
 	RawNTLM           bool
 	NoH264            bool
+	SharedFolder      string
 	ReconnectOnResize bool
 	Chromeless        bool
 	// ColorDepth, PreferredEncoding and Effects are a remote desktop host's
@@ -245,6 +259,7 @@ type reuseHostPolicy struct {
 	legacyTLS         bool
 	rawNTLM           bool
 	noH264            bool
+	sharedFolder      string
 	interactiveOnly   bool
 	deviceConsole     bool
 	colorDepth        int
@@ -259,7 +274,7 @@ func reusePolicyFor(host Host) reuseHostPolicy {
 	policy := reuseHostPolicy{line: host.Line, backspace: host.Backspace, enterCRLF: host.EnterCRLF, setEnv: host.SetEnv, encoding: host.Encoding, user: host.User,
 		localShell: host.localShell, viaSSH: host.ViaSSH, clipboard: host.Clipboard,
 		console: host.Console, noAudio: host.NoAudio, microphone: host.Microphone, allMonitors: host.AllMonitors, standardSecurity: host.StandardSecurity,
-		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
+		standardFallback: host.StandardFallback, tlsOnly: host.TLSOnly, spiceTLS: host.SpiceTLS, legacyTLS: host.LegacyTLS, rawNTLM: host.RawNTLM, noH264: host.NoH264, sharedFolder: host.SharedFolder, interactiveOnly: host.InteractiveOnly, deviceConsole: host.DeviceConsole,
 		reconnectOnResize: host.ReconnectOnResize,
 		colorDepth:        host.ColorDepth, desktopEncoding: host.PreferredEncoding, effects: host.desktopEffects(),
 		desktopWidth: host.DesktopWidth, desktopHeight: host.DesktopHeight, desktopScale: host.DesktopScale}
@@ -354,12 +369,13 @@ type Session struct {
 	// tabDetail caches the connection, tags and notes block a tab's hover
 	// adds below its identity. A warm tab strip must not allocate, so the
 	// block is rebuilt only when one of its inputs changes.
-	tabDetail        string
-	tabDetailAddress string
-	tabDetailTags    string
-	tabDetailNotes   string
-	tabDetailLabel   string
-	tabDetailValid   bool
+	tabDetail         string
+	tabDetailAddress  string
+	tabDetailProtocol string
+	tabDetailTags     string
+	tabDetailNotes    string
+	tabDetailLabel    string
+	tabDetailValid    bool
 	// tabLead caches the identity line followed by tabDetail, for the same
 	// reason: joining them every frame would allocate on a steady strip.
 	tabLead           string
@@ -536,6 +552,10 @@ type Session struct {
 	// the remote rz or sz.
 	transfer fileTransfer
 	rzsz     *rzszJob
+	// shellRZAvailable is whether the host can run rz, probed once when the
+	// shell opens; shellRZProbed says the probe has answered.
+	shellRZAvailable bool
+	shellRZProbed    bool
 	// desk is the remote desktop a VNC tab shows; nil for every other kind.
 	desk    *desktopView
 	version uint64
@@ -615,6 +635,7 @@ type Session struct {
 
 	established        bool
 	establishedAt      time.Duration // when the current connection reached PhaseConnected, to tell a stable link from one that drops at once
+	endedAt            time.Time     // wall-clock time this attempt ended, shown once on the terminal summary line
 	disconnected       bool          // the user ended the connection on purpose; the closed status that follows is not a failure
 	reconnectAttempt   int
 	reconnectDue       time.Duration

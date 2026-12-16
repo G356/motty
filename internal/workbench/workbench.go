@@ -269,6 +269,7 @@ var (
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
 	hitSettingsRightClickPaste          = tree.ID(settingsHits, "settings-right-click-paste")
+	hitSettingsCtrlVPaste               = tree.ID(settingsHits, "settings-ctrl-v-paste")
 	hitSettingsInputClick               = tree.ID(settingsHits, "settings-input-click")
 	hitSettingsLigatures                = tree.ID(settingsHits, "settings-ligatures")
 	hitSettingsWordWrap                 = tree.ID(settingsHits, "settings-word-wrap")
@@ -644,6 +645,7 @@ type State struct {
 	activeSessionID    uint32
 	nextSessionID      uint32
 	nextHostID         uint32
+	nextLinkOrigin     uint64
 	nextIdentityID     uint32
 	nextForwardID      uint32
 	nextForwardStartID uint64
@@ -750,6 +752,7 @@ type State struct {
 	foreign       tabDrag // another window's tab being dragged over this one
 	frame         func() (gfx.Rect, bool)
 	windowVisible func() bool
+	windowTitle   windowTitleControl
 	systemKeys    systemKeyCapture
 	winChrome     windowChrome
 	// desktopFocus is the picture of the remote desktop that asked in this
@@ -924,7 +927,12 @@ type State struct {
 	// left it.
 	localShellsExpanded bool
 	recentConnections   map[string]time.Time
-	localShell          string // executable on this computer; empty uses the platform default
+	sftpLastDirs        map[string]savedSFTPLastDir
+	// restoring is set while restore applies a loaded profile. Listings it
+	// starts (a restored workspace may open a local folder immediately) must
+	// not record last directories or save a half-restored state.
+	restoring  bool
+	localShell string // executable on this computer; empty uses the platform default
 	// localStartupCommands is the line each local shell types once it starts, by
 	// the choice path it was started with (an executable or a WSL distribution).
 	// It is this computer's own: another computer runs other shells, and the
@@ -1087,6 +1095,7 @@ type State struct {
 	sftpDownloadByHostDate  bool
 	terminalReceiveQuiet    bool // terminal receives skip the offer dialog; needs a default download folder
 	szOverwrite             bool
+	sftpDropRZOff           bool           // dropped terminal files use SFTP instead of rz
 	defaultEditor           ExternalEditor // hands remote folders to this computer's editor
 	customEditorPath        string
 	monitorRect             gfx.Rect
@@ -1117,8 +1126,11 @@ type State struct {
 	terminalCursorThickness cursorThickness
 	// terminalCopyOnSelect copies a selection when the mouse finishes it or Select
 	// All creates it. terminalRightClickPaste makes a right click paste instead of
-	// opening the terminal menu.
+	// opening the terminal menu. terminalCtrlVPasteOff sends Control+V to the
+	// foreground program instead of pasting there, for platforms whose terminal
+	// pastes on Control+V by default (Windows and Linux).
 	terminalCopyOnSelect, terminalRightClickPaste bool
+	terminalCtrlVPasteOff                         bool
 	terminalShortcutPriority                      bool
 	terminalWordSeparators                        string
 	terminalWordEditor                            text.Editor
@@ -1326,6 +1338,9 @@ type State struct {
 	// broadcastPanes narrows broadcastAll to those panes, as session IDs; nil is
 	// every pane of the window.
 	broadcastPanes []uint32
+	// broadcastPaused are the panes whose broadcast is paused: they neither
+	// receive broadcast input nor send it to the other panes until resumed.
+	broadcastPaused map[uint32]struct{}
 	// broadcastRows is the picker's pane order: every pane's session, tab by
 	// tab. It is rebuilt while the picker is open and reused between paints.
 	broadcastRows []uint32
@@ -1971,6 +1986,9 @@ func (state *State) EditorFor(hit gfx.ID) *text.Editor {
 				return &state.editor.remoteStart
 			}
 		}
+		if hit == hitDialogSharedFolder && state.editor.protocol == protocolRDP {
+			return &state.editor.sharedFolder
+		}
 		if hit == hitDialogAlgorithms && state.editor.protocol == protocolSSH && state.editor.algoMode == algoCustom {
 			return &state.editor.algorithms
 		}
@@ -2193,6 +2211,7 @@ func (state *State) WindowControlsStyle() app.WindowControlsStyle {
 
 // Click applies one stable hit action and plays the motion of the row's icon.
 func (state *State) Click(id gfx.ID) {
+	defer state.syncWindowTitle()
 	if state.appAccessBlocked() || state.modal == modalAppLock {
 		state.clickAppLock(id)
 		return
@@ -2735,6 +2754,8 @@ func (state *State) click(id gfx.ID, feedback bool) {
 		// it first, so closing the pane the user is not in leaves the keyboard
 		// where it was.
 		state.requestCloseSession(uint32(item(id)))
+	case id.Scope() == hitPaneBroadcastPauseList:
+		state.toggleBroadcastPause(uint32(item(id)))
 	case id.Scope() == hitEmptyPaneBarCloseList:
 		state.closeEmptyPane(layoutcore.PaneID(item(id)))
 	case id.Scope() == hitPaneActivateList:
@@ -2841,6 +2862,7 @@ func (state *State) closeSession(id uint32) {
 		return
 	}
 	defer state.syncRemoteToolsWindows()
+	delete(state.broadcastPaused, id)
 	index := -1
 	for at := range state.sessions {
 		if state.sessions[at].ID == id {
@@ -3105,7 +3127,7 @@ func (state *State) clickHostDialog(id gfx.ID) {
 	case hitDialogSubmit:
 		state.submitHostDialog()
 	case hitDialogVaultForget:
-		state.openVaultForgetFromHostDialog()
+		state.openVaultForgetFromDialog()
 	case hitDialogTest:
 		state.startHostTest()
 	case hitHostProxyConfigure:
@@ -3226,9 +3248,20 @@ func (state *State) connectTyped() {
 		return
 	}
 	if state.hostSearchType != connectionAll && !parsed.explicitProtocol {
-		state.connectParsedInScope(parsed, state.matchesSearchScope)
+		parsed.quickConnect = false
+		if protocol, terminal, ok := state.hostSearchType.quickConnectTarget(); ok {
+			parsed.protocol = protocol
+			parsed.terminal = terminal
+			parsed.explicitProtocol = true
+			if !parsed.explicitPort {
+				parsed.port = Host{Protocol: protocol}.defaultPort()
+			}
+			parsed.quickConnect = true
+		}
+		state.connectParsedInScope(parsed, state.matchesSearchScope, false)
 		return
 	}
+	parsed.quickConnect = true
 	state.connectParsed(parsed)
 }
 
@@ -3240,10 +3273,28 @@ func (state *State) matchesSearchScope(host Host) bool {
 // host it spells out, or else a temporary one. A link's password rides on the
 // copy for this connection only.
 func (state *State) connectParsed(parsed connection) {
-	state.connectParsedInScope(parsed, nil)
+	state.connectParsedInScope(parsed, nil, false)
 }
 
-func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool) {
+// setLinkPassword gives host the one-time password a link carried and starts a
+// new link origin for it. The origin outlives the password, which is cleared
+// once answered, so the connection still knows it is a ticket's own.
+func (state *State) setLinkPassword(host *Host, password string) {
+	host.linkPassword = password
+	if password == "" {
+		return
+	}
+	state.nextLinkOrigin++
+	host.linkOrigin = state.nextLinkOrigin
+}
+
+// connectParsedInNewTab is connectParsed for the new-tab picker, where choosing
+// a target always opens a separate session even when reuse is enabled.
+func (state *State) connectParsedInNewTab(parsed connection) {
+	state.connectParsedInScope(parsed, nil, true)
+}
+
+func (state *State) connectParsedInScope(parsed connection, allowed func(Host) bool, newTab bool) {
 	hiddenMatch := false
 	open := func(host Host) bool {
 		if allowed != nil && !allowed(host) {
@@ -3251,12 +3302,12 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 			return false
 		}
 		chosen := host
-		chosen.linkPassword = parsed.password
+		state.setLinkPassword(&chosen, parsed.password)
 		if parsed.interactiveOnly {
 			chosen.InteractiveOnly = true
 		}
 		state.selectedHostID = chosen.ID
-		state.openParsedHost(chosen, parsed.files)
+		state.openParsedHost(chosen, parsed.files, newTab)
 		return true
 	}
 	// Typing out a saved host in full is opening that host.
@@ -3281,33 +3332,71 @@ func (state *State) connectParsedInScope(parsed connection, allowed func(Host) b
 		state.showActionWarning(state.messages.Connect, state.messages.NoMatches)
 		return
 	}
-	if parsed.protocol == protocolRDP && parsed.user == "" {
+	user, port := parsed.user, parsed.port
+	if parsed.quickConnect && user == "" {
+		user, port = state.quickConnectAccount(parsed.protocol, parsed.host, parsed.port, parsed.explicitPort)
+	}
+	if parsed.protocol == protocolRDP && user == "" {
 		// A saved RDP host carries its own account, but a typed target has to
 		// name it: the server never asks for the Windows login itself.
 		state.showActionWarning(state.messages.Connect, state.messages.Desktop.ErrRDPUser)
 		return
 	}
 	adhoc := Host{
-		Label: parsed.host, Address: parsed.host, User: parsed.user, Port: parsed.port,
-		Protocol: parsed.protocol, ViaSSH: parsed.viaSSH, linkPassword: parsed.password,
-		InteractiveOnly: parsed.interactiveOnly,
+		Label: parsed.host, Address: parsed.host, User: user, Port: port,
+		Protocol: parsed.protocol, Terminal: parsed.terminal, ViaSSH: parsed.viaSSH,
+		InteractiveOnly: parsed.interactiveOnly, quickConnect: parsed.quickConnect,
 	}
+	state.setLinkPassword(&adhoc, parsed.password)
 	adhoc.applyNewHostDefaults()
 	adhoc.finish()
 	adhoc.Label = adhoc.target
 	if parsed.label != "" {
 		adhoc.Label = parsed.label
 	}
-	state.openParsedHost(adhoc, parsed.files)
+	state.openParsedHost(adhoc, parsed.files, newTab)
+}
+
+// quickConnectAccount is the account and port a temporary connection uses when
+// the typed target named no account: the saved quick-connect credential for
+// that address and protocol when there is one, otherwise the protocol's
+// default login.
+func (state *State) quickConnectAccount(protocol hostProtocol, address string, port uint16, explicitPort bool) (string, uint16) {
+	if user, savedPort, ok := state.rememberedQuickConnectAccount(protocol, address, port, explicitPort); ok {
+		return user, savedPort
+	}
+	return state.quickConnectDefaultUser(protocol), port
+}
+
+// quickConnectDefaultUser is the account a temporary connection uses when the
+// typed target named none: the configured new-SSH-host username, or root for
+// SSH; Windows' built-in Administrator for RDP, which has no server-side login
+// prompt. Other protocols leave the account empty.
+func (state *State) quickConnectDefaultUser(protocol hostProtocol) string {
+	switch protocol {
+	case protocolSSH:
+		if username := strings.TrimSpace(state.defaultSSHUsername); username != "" {
+			return username
+		}
+		return "root"
+	case protocolRDP:
+		return "administrator"
+	}
+	return ""
 }
 
 // openParsedHost opens the terminal a target asked for, or the file window when
 // the request came from an Xftp or sftp link. The user's Files setting decides
 // how a window appears; when files are set to live in the session panel, the
-// link opens the session that owns one.
-func (state *State) openParsedHost(host Host, files bool) {
+// link opens the session that owns one. newTab always creates a separate
+// session instead of reusing one for the same host.
+func (state *State) openParsedHost(host Host, files, newTab bool) {
 	if files && host.isSSH() && !host.bootTerminal() && state.sftpManagersAvailable() {
 		state.openHostSFTPWindow(host)
+		return
+	}
+	if newTab {
+		state.newHostSession(host)
 		return
 	}
 	state.openHostSession(host)
@@ -4267,7 +4356,8 @@ func (state *State) openHostSession(host Host) *Session {
 		session := &state.sessions[index]
 		// Match the catalog entry and the dialed address. An edit can leave
 		// the old connection running, and different entries can share an address.
-		if session.containerCommand != "" || session.HostID != host.ID {
+		// A link-originated transport is reused only within its own origin.
+		if session.containerCommand != "" || session.HostID != host.ID || session.host.linkOrigin != host.linkOrigin {
 			continue
 		}
 		if !session.restored && (session.dialedProtocol != host.Protocol || session.dialedTerminal != host.Terminal) {
