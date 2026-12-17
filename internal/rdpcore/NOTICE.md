@@ -135,6 +135,19 @@ Changed:
   every tile a server sent uncompressed was drawn upside down. Servers do that
   for 64x64 tiles run-length coding cannot shrink, such as a remote desktop shown
   inside the session (issue #1932).
+* DRDYNVC answers at most version 2: version 3 lets the server send compressed
+  dynamic channel data, which `protocol/dvc` does not decompress, and upstream
+  answered 3 and dropped such data. A channel the server closes is answered
+  with a close of its own (MS-RDPEDYC 3.2.5.2), so it can be opened again.
+* FIPS is not offered in the client security data under Standard RDP Security:
+  `protocol/sec` has no 3DES and no 16-byte FIPS security header, so a server
+  that chose it could not be read. Under TLS and NLA it is still offered, as
+  mstsc does, for servers whose encryption level is FIPS Compliant.
+  `sec.NewRDPCrypto` refuses the FIPS method instead of deriving RC4.
+* NSCodec with chroma subsampling pads luma rows to a multiple of 8 and sizes the
+  chroma planes from that padded width (MS-RDPNSC 3.1.8.1.3, as FreeRDP does);
+  upstream used the unpadded width, which skewed any bitmap whose width was not
+  a multiple of 8.
 * `protocol/rdpdr` (drive redirection, restored from upstream; each change is
   marked "Motty" in the code):
   * Paths are opened through an `os.Root`, which confines them, symlinks
@@ -165,7 +178,9 @@ Changed:
     `FileBasicInformation` sets the times.
   * The drives are announced at Client ID Confirm when no User Logged On will
     follow (an RDP 5.1 server) or the user is logged on already (the
-    handshake run again); upstream then announced an empty list.
+    handshake run again); upstream then announced an empty list. A Server
+    Announce starts the handshake over, so one run again answers once, and a
+    User Logged On before its capability response waits for it.
   * A drive's full name is announced in `DeviceData` as UTF-8 (what Windows
     displays), with the characters Windows refuses in a drive name replaced
     by `_`; the 7-character `PreferredDosName` that xrdp and older Windows
@@ -179,6 +194,15 @@ Changed:
     (upstream sent none for a lock, an unknown request or device).
   * A handle that lost its file (a reopen after a rename failed) still
     deletes it on close.
+  * A file that is read-only on this computer opens read-only for
+    `FILE_OPEN_IF` as for `FILE_OPEN` (upstream refused it), but only for a
+    request that asks for no write access (upstream's `FILE_OPEN` fell back
+    for any). Its read-only attribute can be set and cleared through
+    `FileBasicInformation` (the owner's write permission); it can be deleted
+    either way, as on Unix, when its directory can be written; otherwise, or
+    when it opened read-only for another reason (a read-only file system, a
+    file in use), the delete is refused when it is asked for. Drives are announced in order
+    of device ID.
   * A read-only drive refuses delete-on-close; `FILE_OVERWRITE` needs the file
     to exist; a missing parent directory is not created.
   * Patterns match `[` and `\` literally and understand the DOS wildcards

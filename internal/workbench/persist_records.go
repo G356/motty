@@ -17,6 +17,7 @@ import (
 	"github.com/vivaui/viva/keymap"
 
 	"motty/internal/ai/store"
+	"motty/internal/appconfig"
 	"motty/internal/buildinfo"
 	"motty/internal/configstore"
 	layoutcore "motty/internal/workspace"
@@ -106,7 +107,7 @@ import (
 // are array records, so an older writer would drop the method and key fields
 // and turn a key identity back into a password one that asks for a secret it
 // does not have.
-const configFormat = 32
+const configFormat = appconfig.ConfigFormat
 
 const (
 	kindSetting             = "setting"
@@ -327,6 +328,7 @@ var syncedSettings = map[string]bool{
 	"linux_ssh_bottom_rows":        true,
 	"terminal_gutter":              true,
 	"terminal_word_wrap_off":       true,
+	"output_save_time":             true,
 	"output_log_timestamp":         true,
 	"terminal_intense":             true,
 	"terminal_line_height":         true,

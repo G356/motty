@@ -283,6 +283,8 @@ type ToolsMessages struct {
 	PaddingRoomy               string
 	LineHeightRow              string
 	GutterRow                  string
+	OutputSaveTimeRow          string
+	OutputSaveTimeDescription  string
 	OutputLogTimeRow           string
 	OutputLogTimeDescription   string
 	OutputLogSeconds           string
@@ -681,6 +683,7 @@ type ToolsMessages struct {
 	FilesKeepTimesDescription       string
 	FilesFollow                     string
 	FilesFollowDescription          string
+	FilesLocateFromTerminal         string
 	FilesLocateTerminal             string
 	FilesLocateTerminalSkipped      string
 	FilesLocateTerminalMissing      string
@@ -887,6 +890,7 @@ type ToolsMessages struct {
 	UpdateFailedTitle               string
 	UpdateFailedBodyFmt             string
 	UpdateBlockedBySystem           string
+	UpdateDownloadInterrupted       string
 	UpdateOpenPage                  string
 	UpdateNoReleaseText             string
 	ActionSSHFmt                    string
