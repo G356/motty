@@ -51,6 +51,8 @@ func openDesktopSession(ctx context.Context, request desktopRequest) (desktop.Se
 		address = net.JoinHostPort("127.0.0.1", strconv.Itoa(int(host.Port)))
 	}
 	options := desktop.Options{
+		// The channel follows the host's sharing switch; which window offers
+		// and takes clipboard content is decided by keyboard ownership.
 		AskPassword: request.Ask, Notify: request.Notify, Clipboard: host.Clipboard, Encrypted: request.Tunnel != nil,
 		ColorDepth: host.ColorDepth, LockKeys: request.LockKeys,
 	}

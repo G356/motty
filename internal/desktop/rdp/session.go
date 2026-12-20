@@ -304,6 +304,7 @@ func Open(ctx context.Context, dial desktop.Dialer, address string, opts desktop
 	})
 	client.OnPointer(session.onPointer)
 	client.OnNetworkRTTChanged(session.wake)
+	client.OnClipboardOfferChanged(session.wake)
 	client.OnDisconnect(func(err error) { session.finish(err) })
 	// The clipboard channel is always joined, with the handler disabled when the
 	// host does not share. These callbacks are gated as well: the channel starts
@@ -898,9 +899,12 @@ func (session *Session) SetClipboardSharing(shared bool) {
 	session.sharing = shared
 	session.mu.Unlock()
 	if !shared {
-		// Take the text this side last copied off the server's view before the
-		// channel stops, so a paste there cannot fetch it afterwards.
-		_ = session.client.SetClipboard("")
+		// Take the text this side last offered off the server's view before
+		// the channel stops, so a paste there cannot fetch it afterwards. When
+		// the remote copied since, the clipboard is its own and stays.
+		if status := session.client.ClipboardOfferStatus(); status.Accepted || status.Pending {
+			_ = session.client.SetClipboard("")
+		}
 	}
 	session.client.SetClipboardEnabled(shared)
 	if shared {
@@ -1184,3 +1188,10 @@ func (session *Session) SendText(text string) error {
 	}
 	return nil
 }
+
+func (session *Session) ClipboardOfferStatus() desktop.ClipboardOfferStatus {
+	status := session.client.ClipboardOfferStatus()
+	return desktop.ClipboardOfferStatus{Version: status.Version, Ready: status.Ready, Pending: status.Pending, Accepted: status.Accepted, Rejected: status.Rejected}
+}
+
+func (session *Session) InvalidateClipboardReads() { session.client.InvalidateClipboardReads() }

@@ -125,10 +125,17 @@ const (
 // local system's auto-repeat. A backend whose server repeats a held key by
 // itself ignores it; one whose server waits for the client (RDP) sends the key
 // down again and says that it was already down.
+//
+// Scan is the set-1 scancode of the key that made a Rune, zero where the system
+// does not say (only Windows does). A backend that names keys (RDP) sends it for
+// a character with no US key, so the remote layout decides what the key types
+// as it does for the letter keys; one that names characters (VNC) ignores it,
+// and SPICE, which names keys, does not read it yet.
 type KeyEvent struct {
 	Key    Key
 	Rune   rune
 	Typed  rune
+	Scan   uint16
 	Down   bool
 	Repeat bool
 }
@@ -774,3 +781,13 @@ func DefaultEffects() Effects {
 // Dialer opens the byte stream to the server: a direct TCP connection, or a
 // channel through an SSH connection, or one through a proxy.
 type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+// ClipboardOfferStatus describes the current remote format announcement.
+type ClipboardOfferStatus struct {
+	Version                            uint64
+	Ready, Pending, Accepted, Rejected bool
+}
+type ClipboardConfirmer interface {
+	ClipboardOfferStatus() ClipboardOfferStatus
+	InvalidateClipboardReads()
+}
