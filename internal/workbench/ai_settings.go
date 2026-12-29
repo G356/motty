@@ -227,8 +227,9 @@ type aiSettingsUI struct {
 	formFocus        aiFormFocus
 	// deleteID is the provider the delete question is about.
 	deleteID string
-	// loginID and loginDevice are the CLI sign-in the credential-clear
-	// confirmation is about.
+	// A pending sign-in belongs to this provider page. A new dialog,
+	// provider selection or navigation cancels the action, not the probe.
+	loginCheck  *aiCLIAuthCheck
 	loginID     string
 	loginDevice bool
 
@@ -721,7 +722,7 @@ func (state *State) aiSettingsClick(id gfx.ID) bool {
 	case id == hitAISetHistory:
 		state.aiPut("ai.history", onOff(!state.ai.settings.keepHistory))
 	case id == hitAISetClearHistory:
-		if state.ai.run == nil {
+		if !state.ai.anyBusy() {
 			cfg.dialog = aiDialogClear
 		}
 	case id == hitAISetMCPEnabled:
@@ -938,7 +939,7 @@ func (state *State) aiImportDialogClick(id gfx.ID) {
 func (state *State) aiCloseDialog() {
 	cfg := &state.ai.cfg
 	cfg.dialog, cfg.editID, cfg.deleteID, cfg.formErr, cfg.hadKey = aiDialogNone, "", "", "", false
-	cfg.loginID, cfg.loginDevice = "", false
+	cfg.loginCheck, cfg.loginID, cfg.loginDevice = nil, "", false
 	cfg.keySaved, cfg.savedKey = false, ""
 	cfg.formFocus = aiFormFocusNone
 	cfg.notice = ""
@@ -1255,6 +1256,7 @@ func (state *State) aiUseProvider(index int) {
 func (state *State) aiInspectProvider(providerID string) {
 	cfg := &state.ai.cfg
 	if cfg.selected != providerID {
+		cfg.loginCheck = nil
 		state.cancelAIFetch()
 		cfg.selected, cfg.modelsExpanded, cfg.modelErr = providerID, false, ""
 		cfg.probeErrModel = ""
@@ -2052,6 +2054,9 @@ func (state *State) aiFetchDone(fetch *aiFetch, models []llm.ModelInfo, err erro
 
 // aiClearHistory deletes every saved conversation and starts the panel afresh.
 func (state *State) aiClearHistory() {
+	if state.ai.anyBusy() {
+		return
+	}
 	state.settleGroupAIHistory()
 	cfg := &state.ai.cfg
 	db, err := state.aiStore()
@@ -2063,7 +2068,14 @@ func (state *State) aiClearHistory() {
 		return
 	}
 	state.ai.conversations = nil
-	state.aiNewConversation()
+	state.ai.background = slices.DeleteFunc(state.ai.background, func(c *aiConversation) bool {
+		if !c.hasDraft() {
+			return true
+		}
+		c.discardTranscript()
+		return false
+	})
+	state.aiDiscardTranscript()
 	cfg.clearedDone = true
 	state.aiSettingsChanged()
 }

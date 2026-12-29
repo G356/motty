@@ -22,11 +22,9 @@ func (state *State) aiWatchTarget(ctx context.Context, run *aiRun, done <-chan s
 	case <-ctx.Done():
 		return
 	case <-done:
-		state.aiPost(func(s *State) {
-			if s.ai.run == run {
-				s.ai.notice = s.messages.AIPanel.TargetUnavailable
-				s.aiCancelRun(run)
-			}
+		state.aiPostRun(run, func(s *State) {
+			s.ai.notice = s.messages.AIPanel.TargetUnavailable
+			s.aiCancelRun(run)
 		})
 	}
 }
@@ -257,6 +255,12 @@ func (state *State) aiCallTargetLabel(call llm.ToolCall, run *aiRun) string {
 // aiForgetClosedSession updates the picker only. An in-flight request keeps
 // its original bindings, and a reopened connection must be selected anew.
 func (state *State) aiForgetClosedSession(id uint32) {
+	state.ai.eachConversation(func(c *aiConversation) {
+		state.ai.withConversation(c, func() { state.aiForgetTarget(id) })
+	})
+}
+
+func (state *State) aiForgetTarget(id uint32) {
 	ai := &state.ai
 	handle := sessionHandle(id)
 	ai.extras = slices.DeleteFunc(ai.extras, func(info gate.SessionInfo) bool { return info.ID == handle })
@@ -552,8 +556,11 @@ func (state *State) aiTargetOptions() []components.SelectItem {
 				all = all && slices.Contains(selected, id)
 			}
 			label := fmt.Sprintf(m.TargetGroupFmt, state.tabLabel(tab), len(ids))
+			// The row elides a long workspace name; the hint keeps the whole
+			// text for the hover tooltip, as a connection row's hint does.
+			hint := numberedAITarget(number, label)
 			options = append(options, components.SelectItem{ID: hitAITargetTabs.At(int(tab.ID)),
-				Label: numberedAITarget(number, label), Selected: all, Icon: lucideIcons[iconTerminal]})
+				Label: hint, Hint: hint, Selected: all, Icon: lucideIcons[iconTerminal]})
 		}
 		panes := state.deck.Panes(tab.ID, scratch[:0])
 		for index, pane := range panes {

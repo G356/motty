@@ -48,6 +48,7 @@ func (state *State) refreshSnippets() {
 		}
 		entry.cells = [4]string{entry.Name, entry.Group, shortcut, strings.ReplaceAll(command, "\n", " ↵ ")}
 	}
+	state.refreshCommandPins()
 	form.refreshCreationOrder()
 	form.selected = max(0, min(form.selected, len(form.list)-1))
 	form.refreshSnippetGroups()
@@ -1253,6 +1254,7 @@ func (state *State) setActiveSection(section uint8) {
 	}
 	if state.activeSection == sectionSettings && section != sectionSettings {
 		state.closeSettingsDemo()
+		state.ai.cfg.loginCheck = nil
 	}
 	returning := section == sectionTerminal && state.activeSection != sectionTerminal
 	state.activeSection = section

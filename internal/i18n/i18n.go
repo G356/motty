@@ -324,6 +324,7 @@ type Messages struct {
 	SettingsAppearanceDark                    string
 	SettingsAppearanceLight                   string
 	SettingsAppearanceFollowTerminal          string
+	SettingsAnimations                        string
 	SettingsAnimationsOff                     string
 	SettingsTerminalScrollbarSize             string
 	SettingsTerminalScrollbarThin             string
@@ -631,6 +632,8 @@ type Messages struct {
 	HideSecret                               string
 	SettingsGroupSecurity                    string
 	SettingsVault                            string
+	SettingsVaultContents                    string
+	VaultSSHAgentShellCopied                 string
 	SettingsVaultDescriptionFmt              string
 	SettingsVaultDescriptionLockedFmt        string
 	SettingsVaultEmpty                       string
@@ -678,6 +681,12 @@ type Messages struct {
 	VaultSSHAgentDescription                 string
 	VaultSSHAgentActiveFmt                   string
 	VaultSSHAgentStartFailedFmt              string
+	VaultSSHAgentShellTestReady              string
+	VaultSSHAgentShellTestRunning            string
+	VaultSSHAgentShellTestEmpty              string
+	VaultSSHAgentShellTestButton             string
+	VaultSSHAgentShellCopyButton             string
+	VaultSSHAgentShellSelect                 string
 	VaultSSHAgentConfirmTitle                string
 	VaultSSHAgentConfirmFmt                  string
 	VaultSSHAgentAllow                       string
@@ -877,40 +886,53 @@ type Messages struct {
 	SSHConfigWarningHostKeyCheckingFmt string
 
 	// New Host dialog.
-	DialogTitle             string
-	EditHostTitle           string
-	CopyHostTitle           string
-	FieldLabel              string
-	FieldLabelPlaceholder   string
-	FieldAddress            string
-	FieldAddressPlaceholder string
-	FieldWebURL             string
-	FieldWebURLPlaceholder  string
-	FieldUser               string
-	FieldUserPlaceholder    string
-	FieldUserDefaultFmt     string
-	FieldUserAskedOnConnect string
-	HostPromptUsername      string
-	FieldPassword           string
-	FieldPasswordHint       string
-	FieldPasswordKeepHint   string
-	FieldPasswordDropHint   string
-	FieldPasswordCopyHint   string
-	FieldAuthentication     string
-	AuthAutomatic           string
-	AuthPassword            string
-	AuthPrivateKey          string
-	AuthAgent               string
-	AuthKerberos            string
-	FieldIdentity           string
-	AuthAllKeys             string
-	AuthKeyUnavailable      string
-	AuthImportKey           string
-	FieldVNCPassword        string
-	HostPasswordShared      string
-	HostPasswordNotCarried  string
-	FieldGroup              string
-	FieldGroupPlaceholder   string
+	DialogTitle                string
+	EditHostTitle              string
+	CopyHostTitle              string
+	FieldLabel                 string
+	FieldLabelPlaceholder      string
+	FieldAddress               string
+	FieldAddressPlaceholder    string
+	FieldWebURL                string
+	FieldWebURLPlaceholder     string
+	FieldUser                  string
+	FieldUserPlaceholder       string
+	FieldUserDefaultFmt        string
+	FieldUserAskedOnConnect    string
+	HostPromptUsername         string
+	FieldPassword              string
+	FieldPasswordHint          string
+	FieldPasswordKeepHint      string
+	FieldPasswordDropHint      string
+	FieldPasswordCopyHint      string
+	FieldAuthentication        string
+	AuthAutomatic              string
+	AuthPassword               string
+	AuthPrivateKey             string
+	AuthAgent                  string
+	AuthBitwarden              string
+	AuthKerberos               string
+	HostBitwardenHint          string
+	BitwardenMissing           string
+	BitwardenLocked            string
+	BitwardenQueryFailedFmt    string
+	BitwardenNoItemFmt         string
+	BitwardenAmbiguousFmt      string
+	BitwardenUnlockTitle       string
+	BitwardenMasterPassword    string
+	BitwardenUnlockDescription string
+	BitwardenUnlockSubmit      string
+	BitwardenUnlockRequired    string
+	BitwardenUnlockFailedFmt   string
+	FieldIdentity              string
+	AuthAllKeys                string
+	AuthKeyUnavailable         string
+	AuthImportKey              string
+	FieldVNCPassword           string
+	HostPasswordShared         string
+	HostPasswordNotCarried     string
+	FieldGroup                 string
+	FieldGroupPlaceholder      string
 
 	// HostAgentHintFmt is the SSH agent help icon's tooltip on the host form:
 	// which agent the SSH Agent choice will use, and where it is changed.
@@ -929,6 +951,7 @@ type Messages struct {
 	FieldPort                            string
 	FieldTags                            string
 	FieldTagsPlaceholder                 string
+	HostAppearanceDetails                string
 	FieldHostNotes                       string
 	FieldHostNotesPlaceholder            string
 	HostTagsEmpty                        string
@@ -1266,6 +1289,7 @@ type Messages struct {
 	PasswordHint                   string
 	PasswordHintUnsaved            string
 	PasswordRetry                  string
+	PasswordRetryAutofill          string
 	PasswordRetryFactor            string
 	StatusConnectedFmt             string
 	StatusConnectFailed            string
@@ -1440,6 +1464,8 @@ type Messages struct {
 	KeyGenerateDescription      string
 	KeyGenerateNamePlaceholder  string
 	KeyGeneratePassphraseLabel  string
+	KeyGenerateSavePassphrase   string
+	KeyGenerateSaveDescription  string
 	KeyGenerateSubmit           string
 	KeyNameRequired             string
 	KeyInvalidTextFmt           string

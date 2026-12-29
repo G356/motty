@@ -163,7 +163,7 @@ type terminalInjection struct {
 	childDirectory bool // a manual su reports folders until the parent prompt returns
 	subshell       subshellInjection
 	subshellActive bool
-	promptUser     string // target account for the in-flight subshell prompt check
+	promptUser     string // SSH login or target account for the in-flight prompt check
 	sharedToken    bool   // the parent and a re-injected shell can both report this token
 	parentProbe    shellProbe
 	manual         bool
@@ -642,6 +642,7 @@ type injectionInput struct {
 	bytes           []byte
 	logical         []byte
 	typing, unknown bool
+	draft           bool // submitted as one command by the command input field
 	encoded         bool // bytes already have the encoding required by the shell
 	verbatim        bool // exact wire bytes: the host Enter line ending does not apply
 }
@@ -721,6 +722,7 @@ func (state *State) startInjection(session *Session, shell Shell) {
 	t.injection = terminalInjection{
 		phase: injectionWaiting, result: result, cancelProbe: cancelProbe,
 		token: token, directory: directory, since: state.now(), snippet: script != "",
+		promptUser: session.endpoint.User,
 	}
 	go func() {
 		defer cancel()
@@ -1198,7 +1200,7 @@ var posixShellPrompt = regexp.MustCompile(`^\s*(?:(?:` + strings.Join([]string{
 	``, // bare $ # %
 }, "|") + `)[$#%]|[\w.-]+%)\s*$`) // the second alternative: Zsh's %m%#, a host and %
 
-var shellPromptUser = regexp.MustCompile(`^([\w.-]+)@`)
+var shellPromptUser = regexp.MustCompile(`^\[?([\w.-]+)@[\w.-]+[:\s\]]`)
 
 func manualSuTargetPrompt(screen *term.Terminal, target string) bool {
 	if screen == nil || target == "" {
@@ -1269,9 +1271,10 @@ func (state *State) observeManualSubshell(session *Session) {
 // A login profile may prepend a chroot or a virtual environment name to PS1.
 var shellPromptContext = regexp.MustCompile(`^\s*(?:\([\w.-]+(?:[ \t]+[\w.-]+)*\)[ \t]*)+`)
 
-// screenShowsPOSIXPrompt reads the cells before the cursor. For a manual su,
-// a parenthesized context is allowed before the target account's shell prompt.
-func screenShowsPOSIXPrompt(screen *term.Terminal, switchedUser string) bool {
+// screenShowsPOSIXPrompt reads the cells before the cursor. A context such as
+// Conda's (base) is only accepted when the remaining POSIX prompt explicitly
+// names the SSH login or the account requested by su.
+func screenShowsPOSIXPrompt(screen *term.Terminal, expectedUser string) bool {
 	if screen == nil {
 		return false
 	}
@@ -1285,7 +1288,7 @@ func screenShowsPOSIXPrompt(screen *term.Terminal, switchedUser string) bool {
 	if posixShellPrompt.Match(before) {
 		return true
 	}
-	if switchedUser == "" {
+	if expectedUser == "" {
 		return false
 	}
 	context := shellPromptContext.FindIndex(before)
@@ -1293,7 +1296,8 @@ func screenShowsPOSIXPrompt(screen *term.Terminal, switchedUser string) bool {
 		return false
 	}
 	prompt := before[context[1]:]
-	return bytes.HasPrefix(prompt, []byte(switchedUser+"@")) && posixShellPrompt.Match(prompt)
+	user := shellPromptUser.FindSubmatch(prompt)
+	return len(user) > 1 && string(user[1]) == expectedUser && posixShellPrompt.Match(prompt)
 }
 
 // outputShowsUnsupportedShellError reports the shell family that rejected the
