@@ -440,6 +440,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	row(settingsGeneral, m.SettingsWorkspaceMaxPanes, m.SettingsWorkspaceMaxPanesDescription)
 	row(settingsGeneral, m.SettingsFileRenameOnClick, m.SettingsFileRenameOnClickDescription)
 	row(settingsGeneral, m.SettingsRDPConfirmFiles, m.SettingsRDPConfirmFilesDescription)
+	row(settingsGeneral, m.SettingsSearchMode, m.SettingsSearchModeDescription)
 	if state.options.D3D11Renderer {
 		rowSearch(settingsGeneral, m.SettingsD3D11Memory, m.SettingsD3D11MemoryDescription, "graphics GPU memory")
 	}
@@ -576,6 +577,7 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsTerminal, m.SettingsSecLayout, m.SettingsSecLayout, "")
 	row(settingsTerminal, tools.PaddingRow, "")
 	row(settingsTerminal, tools.GutterRow, "")
+	rowSearch(settingsTerminal, tools.GutterDate, "", "日期 年月日 时间戳 date timestamp")
 	rowSearch(settingsTerminal, tools.GutterMillis, "", "毫秒 时间戳 串口 日志 毫秒级 millisecond milliseconds timestamp time serial ms")
 	row(settingsTerminal, m.SettingsTerminalScrollback, m.SettingsTerminalScrollbackDescription)
 	row(settingsTerminal, m.ScrollbackUnlimited, m.ScrollbackUnlimitedDescription)
@@ -953,9 +955,11 @@ func (state *State) eachSettingsEntry(add func(settingsEntry)) {
 	group(settingsMCP, ai.MCPSecPermissions, ai.MCPSecPermissions, "")
 	row(settingsMCP, ai.MCPMode, ai.MCPModeDesc)
 	if !browserPlatform() {
+		row(settingsMCP, ai.MCPQuietApproval, ai.MCPQuietApprovalDesc)
 		row(settingsMCP, ai.AgentMode, ai.AgentModeDesc)
 		rowSearch(settingsMCP, ai.MCPHostTerminals, ai.MCPHostTerminalsDesc, "terminal_sudo_exec terminal_shell_open terminal_shell_send")
 	}
+	group(settingsMCP, ai.MCPBlocklist, ai.MCPBlocklist, ai.MCPBlocklistDesc)
 	group(settingsMCP, ai.MCPSecScope, ai.MCPSecScope, "")
 	row(settingsMCP, ai.AgentHosts, ai.AgentHostsNoneDesc)
 	if !browserPlatform() {

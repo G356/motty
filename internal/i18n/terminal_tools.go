@@ -317,6 +317,7 @@ type ToolsMessages struct {
 	PaddingRoomy                    string
 	LineHeightRow                   string
 	GutterRow                       string
+	GutterDate                      string
 	GutterMillis                    string
 	OutputSaveTimeRow               string
 	OutputSaveTimeDescription       string
@@ -675,9 +676,11 @@ type ToolsMessages struct {
 	FlowHardware           string
 	FlowSoftware           string
 	FieldBackspace         string
+	FieldDeleteKey         string
+	DeleteSequenceVT220    string
 	FieldEnterKey          string
-	BackspaceDEL           string
-	BackspaceCtrlH         string
+	DeleteSequenceDEL      string
+	DeleteSequenceCtrlH    string
 	PortsPicker            string
 	PortsNone              string
 	ErrSerialLine          string
@@ -1219,6 +1222,7 @@ type ToolsMessages struct {
 	MenuSaveOutput                       string
 	MenuGutterNumbers                    string
 	MenuGutterTime                       string
+	MenuGutterDate                       string
 	MenuGutterMillis                     string
 	MenuWordWrap                         string
 	WordWrapDescription                  string

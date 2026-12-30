@@ -229,7 +229,7 @@ func (state *State) rebuildSnippetTreeRows() {
 		}
 		if query != "" {
 			if !strings.Contains(strings.ToLower(entry.Name), query) &&
-				!pinyin.Match(entry.Name, query) &&
+				(state.exactSearch || !pinyin.Match(entry.Name, normalizePinyinQuery(query))) &&
 				!strings.Contains(strings.ToLower(entry.Group), query) &&
 				!strings.Contains(strings.ToLower(entry.Command), query) &&
 				!strings.Contains(strings.ToLower(entry.Note), query) &&
@@ -1527,7 +1527,7 @@ func snippetShortcutReachesTerminal(chord keymap.Chord) bool {
 	}
 	keyText := string([]byte{chord.Char})
 	event := gfx.KeyEvent{Key: chord.Key, Modifiers: chord.Modifiers, Text: keyText}
-	return len(term.EncodeKeyEvent(event, 0, false, 0)) > 0
+	return len(term.EncodeKeyEvent(event, 0, false, term.DeleteKeys{})) > 0
 }
 
 func (state *State) initInlineGroupPicker(value string) {

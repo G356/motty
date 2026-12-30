@@ -165,6 +165,7 @@ var (
 	hitStateNoticeClose        = tree.ID(shellHits, "state-notice-close")
 	hitStateNoticeOK           = tree.ID(shellHits, "state-notice-ok")
 	hitStateNoticeReveal       = tree.ID(shellHits, "state-notice-reveal")
+	hitStateNoticeRetry        = tree.ID(shellHits, "state-notice-retry")
 )
 
 // hitShortcutDesktopCtrl is the Settings switch of desktopCommandAsCtrl.
@@ -278,6 +279,7 @@ var (
 	hitSettingsScrollbackPlus           = tree.ID(settingsHits, "settings-scrollback-plus")
 	hitSettingsScrollbackUnlimited      = tree.ID(settingsHits, "settings-scrollback-unlimited")
 	hitSettingsOutputSaveTime           = tree.ID(settingsHits, "settings-output-save-time")
+	hitSettingsGutterDate               = tree.ID(settingsHits, "settings-gutter-date")
 	hitSettingsGutterMillis             = tree.ID(settingsHits, "settings-gutter-millis")
 	hitSettingsCursorToggle             = tree.ID(settingsHits, "settings-cursor-blink")
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
@@ -635,6 +637,7 @@ type State struct {
 	// window's save can replace them.
 	windowID          int
 	stateNotice       stateNotice
+	profileRetry      <-chan *profileLoad
 	developmentImport developmentImport
 	stateFileOutcome  string // how the saved state was read at start, for diagnostics
 	sessions          []Session
@@ -686,6 +689,7 @@ type State struct {
 	appNavigation    appNavigationState
 	rdpFloatingHosts bool
 	rdpConfirmFiles  bool
+	exactSearch      bool
 	// elevated is set for the window of an elevated copy of the program, and
 	// elevatedShell is the shell its first terminal still has to start (elevated.go).
 	elevated           bool
@@ -1436,6 +1440,7 @@ type State struct {
 	// adds milliseconds to its timestamps; wallClock overrides the unix
 	// millisecond time source it stamps lines with.
 	terminalGutter       terminalGutter
+	terminalGutterDate   bool
 	terminalGutterMillis bool
 	wallClock            func() int64
 	outputSaveTime       bool
@@ -1564,6 +1569,7 @@ type State struct {
 	broadcastRows []uint32
 	broadcastMenu broadcastMenu
 	encodingMenu  encodingMenu
+	forwardMenu   forwardMenu
 
 	// wrapped is scratch for text broken into lines while painting.
 	wrapped [failureLines]string
@@ -1717,6 +1723,7 @@ func (state *State) Close() {
 	state.stopTriggerCommands()
 	state.resumeSuspendedGlobalShortcut()
 	state.cancelProfileSync()
+	state.abandonProfileRetry()
 	state.keepAwakeForDesktop(false)
 	state.flushNoteDraft()
 	state.noteActiveLocalDirectory()
@@ -1979,7 +1986,66 @@ func (state *State) loadApplicationProfile() {
 	// state, not capture the shared value as that window's default.
 	state.pristine.ConnectionDebugLog = false
 	state.persisted.defaults = defaultsOf(state.pristine)
-	config, saved, configBase, report, err := state.openProfile()
+	state.finishProfileLoad(state.openProfile())
+}
+
+// finishProfileLoad applies both startup and retry results on the window thread.
+// A retry restores the same settings and starts the same services as a normal
+// open, but the session journal and assistant already belong to this window.
+func (state *State) finishProfileLoad(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
+	state.saveBlocked = report.outcome == loadBusy || report.outcome == loadTooNew
+	if report.outcome == loadBusy {
+		// Until we know the saved capture preference, do not record sessions.
+		saved.SessionLogsOff = true
+	}
+	state.applyLoadedProfile(config, saved, configBase, report, err)
+	// The metadata journal opens before the first Wake, which is when restored
+	// tabs are dialed: recovery of a previous run's rows must happen first.
+	if !state.elevated {
+		if state.sessionLogs.done == nil {
+			state.initSessionLogs()
+		} else {
+			state.setSessionLogsEnabled(!state.sessionLogsOff)
+		}
+	}
+	// Dialing waits for the first Wake: the window does not exist yet, so the
+	// connection's wake-ups would have nowhere to go and its progress would
+	// never reach the screen.
+	state.restorePending = state.startupWanted()
+	state.forwardStartPending = state.claimAutoStartForwards()
+	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
+	switch {
+	case err != nil:
+		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
+	case report.workspaceErr != nil:
+		state.status = fmt.Sprintf(state.messages.DevelopmentWorkspaceRestoreFailedFmt, report.workspaceErr)
+	default:
+		state.status = state.messages.StatusReadyIdle
+	}
+	state.syncPending = state.sync.configured() && !state.sync.manual
+	state.stateFileOutcome = report.describe()
+	state.explainStateFile(report)
+	state.explainFailedUpdate()
+	state.explainPreviousCrash()
+	state.syncVisible()
+	state.refreshHostGroups()
+	state.refreshHostSelection()
+	if state.ai.inbox == nil {
+		state.initAI()
+	}
+	state.restoreAssistantPanelModel()
+	if state.bg.waiting {
+		state.decodeBackground(state.bg.serial)
+	}
+	state.validateTerminalFont()
+	state.validateInterfaceFont()
+	state.loginOn = state.settingsLoginEnabled()
+	state.starting = false
+	state.sshSyncStart()
+	state.offerDevelopmentImport()
+}
+
+func (state *State) applyLoadedProfile(config *configstore.Store, saved savedState, configBase *configBase, report loadReport, err error) {
 	state.persisted.store, state.persisted.base = config, configBase
 	if config != nil && state.secrets.vault != nil {
 		state.secrets.vault.SetStamper(func() (string, error) {
@@ -2009,45 +2075,6 @@ func (state *State) loadApplicationProfile() {
 	if report.outcome == loadOK && err == nil && !state.elevated {
 		backupState(state.options.StatePath, config, saved)
 	}
-	// The metadata journal opens before the first Wake, which is when restored
-	// tabs are dialed: recovery of a previous run's rows must happen first.
-	if !state.elevated {
-		state.initSessionLogs()
-	}
-	// Dialing waits for the first Wake: the window does not exist yet, so the
-	// connection's wake-ups would have nowhere to go and its progress would
-	// never reach the screen.
-	state.restorePending = state.startupWanted()
-	state.forwardStartPending = state.claimAutoStartForwards()
-	state.savedActiveWorkspace = state.deck.ActiveWorkspace()
-	switch {
-	case err != nil:
-		state.status = fmt.Sprintf(state.messages.StatusSaveFailedFmt, err)
-	case report.workspaceErr != nil:
-		state.status = fmt.Sprintf(state.messages.DevelopmentWorkspaceRestoreFailedFmt, report.workspaceErr)
-	default:
-		state.status = state.messages.StatusReadyIdle
-	}
-	state.syncPending = state.sync.configured() && !state.sync.manual
-	state.stateFileOutcome = report.describe()
-	state.explainStateFile(report)
-	state.explainFailedUpdate()
-	state.explainPreviousCrash()
-	state.syncVisible()
-	state.refreshHostGroups()
-	state.refreshHostSelection()
-	if state.ai.inbox == nil {
-		state.initAI()
-	}
-	if state.bg.waiting {
-		state.decodeBackground(state.bg.serial)
-	}
-	state.validateTerminalFont()
-	state.validateInterfaceFont()
-	state.loginOn = state.settingsLoginEnabled()
-	state.starting = false
-	state.sshSyncStart()
-	state.offerDevelopmentImport()
 }
 
 // setAppearance selects the palette and rebuilds the component theme once, so
@@ -3629,7 +3656,9 @@ func (state *State) syncVisible() {
 	if hostsChanged {
 		state.refreshHostTagChoices()
 	}
-	filterChanged := state.hostSearchType != state.hostSearchGroups.kind || !strings.EqualFold(state.hostSearchTag, state.hostSearchGroups.tag)
+	filterChanged := state.hostSearchType != state.hostSearchGroups.kind ||
+		!strings.EqualFold(state.hostSearchTag, state.hostSearchGroups.tag) ||
+		state.exactSearch != state.hostSearchGroups.exact
 	if !hostsChanged && !filterChanged && query == state.visibleQuery {
 		return
 	}
@@ -3644,6 +3673,7 @@ func (state *State) syncVisible() {
 			state.selectedHostID = 0
 		}
 	}
+	state.hostSearchGroups.setExact(state.exactSearch)
 	state.hostSearchGroups.setQuery(query, state.hostSearchType, state.hostSearchTag)
 	state.visible = state.visible[:0]
 	if state.visible == nil {
