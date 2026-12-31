@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -97,14 +98,15 @@ const (
 // touched only on the window thread: output arrives through Drain, input leaves
 // through Write, and neither blocks.
 type terminal struct {
-	commandDraft      *ui.Field
-	draftRecall       *draftRecall
-	commandFilter     terminalCommandFilter
-	expect            *expectRun
-	expectResult      string
-	expectResultUntil time.Duration
-	expectGuard       bool // after handoff, ignore stale automation until the next manual submission
-	screen            *term.Terminal
+	commandDraft         *ui.Field
+	commandDraftInterval *ui.Field
+	draftRecall          *draftRecall
+	commandFilter        terminalCommandFilter
+	expect               *expectRun
+	expectResult         string
+	expectResultUntil    time.Duration
+	expectGuard          bool // after handoff, ignore stale automation until the next manual submission
+	screen               *term.Terminal
 	// commandView owns only the optional presentation of shell command blocks.
 	// screen remains the source of every cell and every live-screen coordinate.
 	commandView terminalCommandView
@@ -397,6 +399,7 @@ type terminal struct {
 	idlePayload  []byte
 	idleStop     func()
 	idleTimerAt  time.Duration
+	idleGen      uint64
 	// idleConsole says this shell's channel is a console whose command line waits
 	// for a line by construction, so the probe needs no prompt proof; see
 	// idleKeepAliveConsole.
@@ -881,6 +884,16 @@ func (state *State) configureTerminal(session *Session) {
 			} else if t.submittedLines > 0 {
 				t.submittedLines--
 			}
+			return
+		}
+		if current.hasServer() && promptID == "pty" &&
+			!t.injection.childDirectory && !t.folderIntegrationSeen &&
+			current.containerCommand == "" && validSyncDirectory(cwd.Path) {
+			if directory := path.Clean(cwd.Path); directory != current.startDirectory {
+				current.startDirectory = directory
+				state.terminalDirectoryDirty = true
+			}
+			state.acceptTerminalDirectory(current, cwd, false)
 			return
 		}
 		if current.host.Protocol == protocolADB {
@@ -2052,7 +2065,7 @@ func (state *State) openShell(session *Session) {
 		return // its session is being looked for first
 	}
 	size := state.terminalSize(t.screen.Size())
-	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.DeleteKeys.EraseByte()}
+	config := sshconn.ShellConfig{Cols: size.Cols, Rows: size.Rows, PixelWidth: size.PixelWidth, PixelHeight: size.PixelHeight, Notify: state.notifyFor(session), Command: session.containerCommand, CommandArgv: session.containerArgv, Sudo: session.containerSudo, SudoPassword: session.containerSudoPassword, Erase: session.host.DeleteKeys.EraseByte()}
 	// Local directory restoration needs reports even with file-panel following
 	// off. SSH also needs reports for automatic completion, independently of
 	// file-panel following and path tabs. A host confined to the interactive
@@ -2911,7 +2924,8 @@ type terminalChrome struct {
 	top        float32
 	bottomRows int
 	// bottom is a strip under the terminal: the container a shell runs in.
-	bottom float32
+	bottom       float32
+	forwardPanel bool
 }
 
 func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
@@ -2924,7 +2938,7 @@ func terminalLayoutWithChrome(size gfx.Size, cellWidth, cellHeight float32, chro
 
 func terminalPaneGeometry(bounds gfx.Rect, cellWidth, cellHeight float32, chrome terminalChrome, pad terminalPadding) terminalGeometry {
 	bounds.Y += chrome.top
-	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom, 0)
+	bounds.Height = max(bounds.Height-chrome.top-chrome.bottom-sessionForwardPanelHeight(bounds, chrome, cellHeight), 0)
 	grid := terminalGeometryForArea(bounds, cellWidth, cellHeight, pad)
 	// A short split gives up its bottom margin before giving up the last
 	// usable rows. The grid and the PTY lose exactly the same space.
@@ -2980,6 +2994,7 @@ func (state *State) terminalChromeForSession(sessionID uint32) (terminalChrome, 
 	if session.containerName != "" {
 		chrome.bottom = containerBarHeight
 	}
+	chrome.forwardPanel = session.forwards != nil && session.forwards.open
 	return chrome, true
 }
 
@@ -3040,6 +3055,10 @@ func (state *State) syncTerminalFocus() {
 	if !state.windowInactive && !state.appAccessBlocked() {
 		if session, ok := state.terminalSideRailSession(); ok {
 			focusedID = session.ID
+			if session.notifyUnread && state.terminalVisibleForNotification() {
+				session.notifyUnread = false
+				state.options.Group.refreshTerminalDockBadge()
+			}
 		}
 	}
 	for i := range state.sessions {
@@ -3443,6 +3462,9 @@ func (state *State) discardBlurredStartupText(focus gfx.ID) {
 
 // terminalText applies a text-system event to a session's terminal.
 func (state *State) terminalText(sessionID uint32, event app.TextEvent) app.TextState {
+	if event.Kind == app.TextInsert || event.Kind == app.TextPaste || (event.Kind == app.TextSetMarked && event.Text != "") {
+		state.cancelCtrlCArm()
+	}
 	var session *Session
 	for index := range state.sessions {
 		if state.sessions[index].ID == sessionID {
@@ -3608,6 +3630,10 @@ func (t *terminal) consumeAcceptedKey(event gfx.KeyEvent) bool {
 // macOS, before that, Command+Left, Command+Right and Command+Backspace are
 // line edits: Control chords for a shell, Home and End for a full-screen program.
 func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventResult {
+	return state.terminalKeyWithBroadcast(session, event, true)
+}
+
+func (state *State) terminalKeyWithBroadcast(session *Session, event gfx.KeyEvent, broadcast bool) gfx.EventResult {
 	t := session.term
 	if !event.Release && !event.Repeat {
 		t.screen.MarkProgramStatusSeen()
@@ -3644,8 +3670,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		// before the platform's line edits, which would rewrite it. The program
 		// keeps its keys only where it negotiated a keyboard protocol of its
 		// own; win32 input records are how a local console shell receives keys.
-		if t.screen.KeyboardFlags() == 0 && state.ghostKey(session, event) {
-			t.noteAcceptedKey(event)
+		if state.ghostKey(session, event) {
 			return handled
 		}
 		if letter, ok := term.CommandLineEdit(event.Key, event.Modifiers); ok && keymap.Primary == gfx.ModifierMeta &&
@@ -3714,8 +3739,7 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		return t.scrollPage(event.Key)
 	}
 	modes := t.screen.Modes()
-	if t.screen.KeyboardFlags() == 0 && state.ghostKey(session, event) {
-		t.noteAcceptedKey(event)
+	if state.ghostKey(session, event) {
 		return handled
 	}
 	switch event.Key {
@@ -3757,9 +3781,9 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 			// Key state is not typing: it reaches the program, but leaves the
 			// selection and the scrollback view where the user put them.
 			if win32Key {
-				state.typedWin32Key(session, bytes, nil, false)
+				state.typedWin32Key(session, bytes, nil, false, broadcast)
 			} else {
-				state.typedKeyState(session, bytes)
+				state.typedKeyState(session, bytes, broadcast)
 			}
 			return handled
 		}
@@ -3771,9 +3795,9 @@ func (state *State) terminalKey(session *Session, event gfx.KeyEvent) gfx.EventR
 		proof := t.inputLine && !session.isLocal()
 		var accepted bool
 		if win32Key {
-			accepted = state.typedWin32Key(session, bytes, logical, true)
+			accepted = state.typedWin32Key(session, bytes, logical, true, broadcast)
 		} else {
-			accepted = state.typedKey(session, bytes)
+			accepted = state.typedKeyWithBroadcast(session, bytes, broadcast)
 		}
 		if accepted {
 			handled.Repaint = t.applyTypedKeyPrediction(logical, state.now(), proof) || scrolled
@@ -3946,6 +3970,7 @@ func (state *State) copySelection(session *Session) gfx.EventResult {
 // Scroll turns the wheel into scrollback, or arrow keys on the alternate
 // screen, where a pager or editor owns the display and has no scrollback.
 func (state *State) Scroll(event gfx.ScrollEvent) gfx.EventResult {
+	state.cancelCtrlCArm()
 	if state.noteExit != nil {
 		return gfx.EventResult{Handled: true}
 	}

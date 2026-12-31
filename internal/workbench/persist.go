@@ -56,7 +56,6 @@ type savedState struct {
 	LogoSize                   string                  `json:"logo_size,omitempty"`
 	TerminalTransparency       int                     `json:"terminal_transparency,omitempty"`
 	TerminalBlur               int                     `json:"terminal_blur,omitempty"`
-	D3D11LowMemoryUploads      bool                    `json:"d3d11_low_memory_uploads,omitempty"`
 	Corners                    string                  `json:"corners,omitempty"`
 	WindowButtons              string                  `json:"window_buttons,omitempty"`
 	BackgroundOutputAlerts     bool                    `json:"background_output_alerts,omitempty"`
@@ -187,6 +186,7 @@ type savedState struct {
 	TerminalRightClickPaste      bool         `json:"terminal_right_click_paste,omitempty"`
 	TerminalMiddleClickPasteOff  bool         `json:"terminal_middle_click_paste_off,omitempty"`
 	TerminalCtrlVPasteOff        bool         `json:"terminal_ctrl_v_paste_off,omitempty"`
+	TerminalCtrlCMode            string       `json:"terminal_ctrl_c_mode,omitempty"`
 	TabTitleMode                 tabTitleMode `json:"tab_title_mode,omitempty"`
 	TerminalTabTitle             bool         `json:"terminal_tab_title,omitempty"`
 	TerminalShowLatency          bool         `json:"terminal_show_latency,omitempty"`
@@ -379,7 +379,7 @@ type savedState struct {
 	HostOrder          string           `json:"host_order,omitempty"`
 	HiddenHostFields   []string         `json:"hidden_host_fields,omitempty"`
 	HostColumnWidths   hostColumnWidths `json:"host_column_widths,omitzero"`
-	HostColumnFits     hostColumnWidths `json:"host_column_fits,omitzero"`
+	HostColumnFits     hostColumnFits   `json:"host_column_fits,omitzero"`
 	HostSideWidth      float32          `json:"host_side_width,omitempty"`
 	HostTreeOpen       bool             `json:"host_tree_open,omitempty"`
 	HostsPanelOpen     bool             `json:"hosts_panel_open,omitempty"`
@@ -563,17 +563,18 @@ type savedProxy struct {
 	// TargetID and JumpID are the catalog IDs of the two hosts. The addresses
 	// are written too, for a build that predates them and for a route saved
 	// without them; they cannot tell apart hosts that share a destination.
-	TargetID      string `json:"target_id,omitempty"`
-	JumpID        string `json:"jump_id,omitempty"`
-	TargetAddress string `json:"target_address"`
-	TargetUser    string `json:"target_user,omitempty"`
-	TargetPort    uint16 `json:"target_port"`
-	JumpAddress   string `json:"jump_address"`
-	JumpUser      string `json:"jump_user,omitempty"`
-	JumpPort      uint16 `json:"jump_port"`
-	Stopped       bool   `json:"stopped,omitempty"`
-	ViaShell      bool   `json:"via_shell,omitempty"`
-	RelayCommand  string `json:"relay_command,omitempty"`
+	TargetID         string `json:"target_id,omitempty"`
+	JumpID           string `json:"jump_id,omitempty"`
+	TargetAddress    string `json:"target_address"`
+	TargetUser       string `json:"target_user,omitempty"`
+	TargetPort       uint16 `json:"target_port"`
+	JumpAddress      string `json:"jump_address"`
+	JumpUser         string `json:"jump_user,omitempty"`
+	JumpPort         uint16 `json:"jump_port"`
+	Stopped          bool   `json:"stopped,omitempty"`
+	ViaShell         bool   `json:"via_shell,omitempty"`
+	RelayCommand     string `json:"relay_command,omitempty"`
+	RelayUnconfirmed bool   `json:"relay_unconfirmed,omitempty"`
 }
 
 type savedSession struct {
@@ -867,7 +868,6 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		WindowButtons:                state.windowButtons.saved(),
 		TerminalTransparency:         int(state.terminalTransparency.Value),
 		TerminalBlur:                 int(state.terminalBlur.Value),
-		D3D11LowMemoryUploads:        state.d3d11LowMemoryUploads,
 		BackgroundOutputAlerts:       state.backgroundOutputAlerts,
 		TabOrientation:               state.tabOrientation.String(),
 		HorizontalTabWidth:           state.horizontalTabWidth,
@@ -973,6 +973,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalRightClickPaste:      state.terminalRightClickPaste,
 		TerminalMiddleClickPasteOff:  state.terminalMiddleClickPasteOff,
 		TerminalCtrlVPasteOff:        state.terminalCtrlVPasteOff,
+		TerminalCtrlCMode:            string(state.terminalCtrlCMode),
 		TabTitleMode:                 state.tabTitleMode,
 		TerminalShowLatency:          state.terminalShowLatency,
 		TerminalToolbarPosition:      state.terminalToolbarPosition.String(),
@@ -1010,7 +1011,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 		TerminalIntense:              state.terminalIntense.String(),
 		TerminalLineHeightPercent:    int(state.terminalLineHeight.Value),
 		TerminalScrollbarSize:        state.terminalScrollbarSize.String(),
-		TerminalNotifications:        notifyString(state.notifyOff),
+		TerminalNotifications:        string(state.notificationMode),
 		TerminalPasteImage:           notifyString(state.pasteImageOff),
 		ContainerShellMode:           state.containerShellMode.String(),
 		ContainerShellCommand:        state.containerShellCommand,
@@ -1235,6 +1236,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 			ID: route.ID, TargetID: target.CatalogID, JumpID: jump.CatalogID, TargetAddress: target.Address, TargetUser: target.User, TargetPort: target.Port,
 			JumpAddress: jump.Address, JumpUser: jump.User, JumpPort: jump.Port, Stopped: route.Stopped,
 			ViaShell: route.ViaShell, RelayCommand: route.Relay,
+			RelayUnconfirmed: route.ViaShell && route.RelayUnconfirmed,
 		})
 	}
 	// The position each saved tab gets, so a multiplexer tab can name the tab
@@ -1287,7 +1289,7 @@ func (state *State) snapshotForSave(previous savedCatalog, navigation bool) save
 	saved.HostOrder = state.hostOrder.saved()
 	saved.HiddenHostFields = state.hostFields.hidden()
 	saved.HostColumnWidths = state.hostList.columns.chosen
-	saved.HostColumnFits = state.hostList.columns.fitted
+	saved.HostColumnFits = hostColumnFits(state.hostList.columns.fitted)
 	saved.HostSideWidth = state.hostSide.width
 	saved.HostTreeOpen = state.hostSide.open
 	saved.HostsPanelOpen = state.hostsPanel.open
@@ -1847,7 +1849,7 @@ func (state *State) restoreShared(saved savedState) {
 	state.hostOrder = hostOrderFromString(saved.HostOrder)
 	state.hostFields = hostListFieldsFromHidden(saved.HiddenHostFields)
 	state.hostList.columns.chosen = saved.HostColumnWidths
-	state.hostList.columns.fitted = saved.HostColumnFits
+	state.hostList.columns.fitted = hostColumnWidths(saved.HostColumnFits)
 	state.hiddenHostTags = normalizeHiddenHostTags(saved.HiddenHostTags)
 	state.reloadSettingsTabs(saved.SettingsTabs)
 	state.customHostTags = normalizeCustomHostTags(saved.CustomHostTags)
@@ -1916,6 +1918,8 @@ func (state *State) restoreShared(saved savedState) {
 	state.terminalRightClickPaste = saved.TerminalRightClickPaste
 	state.terminalMiddleClickPasteOff = saved.TerminalMiddleClickPasteOff
 	state.terminalCtrlVPasteOff = saved.TerminalCtrlVPasteOff
+	state.terminalCtrlCMode = normalizeTerminalCtrlCMode(terminalCtrlCMode(saved.TerminalCtrlCMode))
+	state.cancelCtrlCArm()
 	state.tabIPSuffix = saved.TabIPSuffix
 	state.numberDuplicateTabs = saved.NumberDuplicateTabs
 	state.tabTitleMode = saved.TabTitleMode
@@ -2002,7 +2006,7 @@ func (state *State) restoreShared(saved savedState) {
 		state.setAppearance(look)
 	}
 	state.rebuildTerminalLook()
-	state.notifyOff = saved.TerminalNotifications == "off"
+	state.setNotificationMode(terminalNotificationModeFromString(saved.TerminalNotifications))
 	state.pasteImageOff = saved.TerminalPasteImage == "off"
 	state.containerShellMode = parseContainerShellMode(saved.ContainerShellMode, saved.ContainerPreferBash)
 	state.containerShellCommand = strings.TrimSpace(saved.ContainerShellCommand)
@@ -2449,7 +2453,6 @@ func (state *State) restoreWindowAppearance(saved savedState) {
 		}
 	}
 	state.applicationThemeUI.opacity.Value = float32(state.applicationOpacity())
-	state.d3d11LowMemoryUploads = saved.D3D11LowMemoryUploads
 	state.setIconColor(iconColorFromString(saved.IconColor))
 	state.logoSize = logoSizeFromString(saved.LogoSize)
 	state.syncNativeAppearance()
