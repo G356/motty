@@ -329,6 +329,7 @@ var syncedSettings = map[string]bool{
 	"terminal_cursor_trail_threshold": true,
 	"terminal_cursor_trail_fast_ms":   true,
 	"terminal_cursor_trail_slow_ms":   true,
+	"terminal_backspace_selection":    true,
 	"terminal_copy_on_select":         true,
 	"terminal_shortcut_priority":      true,
 	"terminal_ctrl_c_mode":            true,
@@ -422,8 +423,9 @@ var syncedSettings = map[string]bool{
 // account names the service this installation syncs with; its passwords stay
 // in the vault and are already excluded from backups.
 var deviceSettings = map[string]bool{
-	"sync":          true,
-	"sync_excluded": true,
+	"sync":               true,
+	"sync_excluded":      true,
+	"sync_keep_versions": true,
 }
 
 // stateVersionFields are written back as this build's own on every load.

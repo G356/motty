@@ -284,6 +284,7 @@ var (
 	hitSettingsAppearanceFollowTerminal = tree.ID(settingsHits, "appearance-follow-terminal")
 	hitSettingsAnimationsOff            = tree.ID(settingsHits, "animations-off")
 	hitSettingsCursorProgram            = tree.ID(settingsHits, "settings-cursor-program")
+	hitSettingsBackspaceSelection       = tree.ID(settingsHits, "settings-backspace-selection")
 	hitSettingsCopyOnSelect             = tree.ID(settingsHits, "settings-copy-on-select")
 	hitSettingsWordSeparators           = tree.ID(settingsHits, "settings-word-separators")
 	hitSettingsContainerShellCommand    = tree.ID(settingsHits, "settings-container-shell-command")
@@ -979,6 +980,7 @@ type State struct {
 	menuBarTerminalInput bool
 	menuBarInactive      bool
 	windowInactive       bool
+	keyboardFocus        gfx.ID // the focused control reported by Viva during paint
 	appearance           appearance
 	appearanceMode       appearanceMode
 	applicationTheme     applicationTheme
@@ -1063,6 +1065,7 @@ type State struct {
 	scrollbackEdit              numberStepperEdit
 	autoLogFileSizeEdit         numberStepperEdit
 	autoLogKeepEdit             numberStepperEdit
+	syncKeepEdit                numberStepperEdit
 	workspacePanesEdit          numberStepperEdit
 	workspaceMaxPanes           int
 	terminalFindPrefs           terminalFindPreferences
@@ -1282,6 +1285,7 @@ type State struct {
 	// click with nothing to do instead of pasting. terminalCtrlVPasteOff sends
 	// Control+V to the foreground program instead of pasting there, for
 	// platforms whose terminal pastes on Control+V by default (Windows and Linux).
+	terminalBackspaceSelection                    bool
 	terminalCopyOnSelect, terminalRightClickPaste bool
 	terminalMiddleClickPasteOff                   bool
 	terminalCtrlVPasteOff                         bool
@@ -1522,8 +1526,11 @@ type State struct {
 	// syncScope is what this installation lets cloud sync exchange. It is an
 	// installation setting, so two computers may sync different sets of content.
 	syncScope syncScope
-	sshSync   sshSyncState
-	remote    remoteToolsView
+	// syncKeepVersions is how many replaced backups WebDAV and S3 keep; unset
+	// means versionKeep. It is this installation's preference, like syncScope.
+	syncKeepVersions int
+	sshSync          sshSyncState
+	remote           remoteToolsView
 	// remoteColumnWidths are the widths the user dragged each tools tab's
 	// columns to. The dialog and every content window share them, so reopening
 	// a surface keeps the sizes for the session.
@@ -2606,6 +2613,9 @@ func (state *State) click(id gfx.ID, feedback bool) {
 	}
 	if state.autoLogKeepEdit.editing && id != hitAutoLogKeepValue && id != hitAutoLogKeepMinus && id != hitAutoLogKeepPlus {
 		state.commitAutoLogKeepEdit()
+	}
+	if state.syncKeepEdit.editing && id != hitSyncKeepValue && id != hitSyncKeepMinus && id != hitSyncKeepPlus {
+		state.commitSyncKeepEdit()
 	}
 	if state.workspacePanesEdit.editing && id != hitSettingsWorkspacePanesValue && id != hitSettingsWorkspacePanesMinus && id != hitSettingsWorkspacePanesPlus {
 		state.commitWorkspacePanesEdit()
@@ -4215,6 +4225,9 @@ func (state *State) Pointer(event gfx.PointerEvent) (outcome gfx.EventResult) {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsTerminal, hitAutoLogKeepValue, state.beginAutoLogKeepEdit); handled {
+		return result
+	}
+	if result, handled := state.stepperPointer(event, settingsBackup, hitSyncKeepValue, state.beginSyncKeepEdit); handled {
 		return result
 	}
 	if result, handled := state.stepperPointer(event, settingsGeneral, hitSettingsWorkspacePanesValue, state.beginWorkspacePanesEdit); handled {
