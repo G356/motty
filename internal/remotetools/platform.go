@@ -53,7 +53,10 @@ func runnerSystem(runner Runner) string {
 // login shell (such as fish, csh, or zsh with nomatch). The host must provide
 // /bin/sh, matching internal/remotestats.
 func posixShellCommand(script string) string {
-	return "exec /bin/sh -c '" + strings.ReplaceAll(script, "'", `'\''`) + "'"
+	// Fish consumes pairs of backslashes even inside single quotes, unlike
+	// POSIX shells. Quote backslashes outside the single-quoted segments so
+	// both kinds of login shell pass the script to /bin/sh byte for byte.
+	return "exec /bin/sh -c '" + strings.NewReplacer(`\`, `'\\'`, "'", `'\''`).Replace(script) + "'"
 }
 
 // unixInputCommand runs a POSIX script read from standard input so long scripts
@@ -497,8 +500,20 @@ esac`
 	if tool != "" {
 		permissionFallback = `: "${motty_version:=version check failed}"`
 	}
+	// podman-docker prints its notice on stderr before every command. The
+	// listing merges stderr into its rows, so let automatic discovery try
+	// native Podman when the successful Docker probe carries that notice.
+	onSuccess := "return 0"
+	if tool == "" && dockerContext == "" {
+		onSuccess = `{
+case "${1##*/}:$motty_version" in
+"docker:Emulate Docker CLI using podman."*) return 1 ;;
+esac
+return 0
+}`
+	}
 	chain.WriteString(`motty_engine_answers() {
-motty_version=$("$1" ` + versionArgs + ` 2>&1) && return 0
+motty_version=$("$1" ` + versionArgs + ` 2>&1) && ` + onSuccess + `
 ` + permissionFallback + `
 return 1
 }
